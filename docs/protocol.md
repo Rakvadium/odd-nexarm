@@ -1,0 +1,372 @@
+# NexArm wire protocol
+
+This page describes the bytes that Hiwonder's official NexArm app sends to the arm and reads back. It is a reference for writing our own controller. Every fact here comes from reading the app's code. Nobody has sent these bytes to the arm on our side yet.
+
+The app is "NexArm Controller V1.0.1", shipped as `NexArm.exe` with SHA256 `e50b03e7fccaa2badb34240669254d89ef1cf1b60206ed975474dada3f98a36c`. It is a Python 3.8 program built with PyQt5 and pyserial 3.5. To redo the analysis, run [`tools/extract_reference.py`](../tools/extract_reference.py). It unpacks the exe into a folder outside this repo.
+
+Sources are given as `module: function`, for example `nexarm_qt.comm_manager: CommManager.send_packet`. Look them up in the folder that the script writes. Hiwonder's files never go in this repo.
+
+A fact marked **unconfirmed** is one the code does not settle. Treat it as unknown until someone checks it on real hardware.
+
+## Read this before you send anything
+
+The arm is metal and its servos have real torque. Some commands move it. Others change settings that survive a power cycle, such as servo IDs, baud rates, and calibration. A wrong ID or baud write can leave a servo unreachable until you rescue it on a separate bus.
+
+The command tables below give every command a safety class:
+
+- `read` means no motion and no stored change.
+- `motion` means the command moves the arm, or starts or stops movement. Turning torque off counts here, because the arm can fall.
+- `persistent` means the command changes something that is still there after a power cycle.
+- `unknown` means the code does not tell us which of the above applies.
+
+Treat `unknown` as `persistent` until proven otherwise.
+
+## Transport
+
+### Serial over USB
+
+The arm shows up as a USB serial port through a CH340 chip. The app opens it with these settings (`nexarm_qt.comm_manager: CommManager._connect_serial_worker`):
+
+| Setting | Value |
+| --- | --- |
+| Baud rate | 1,000,000 by default |
+| Data bits, parity, stop bits | 8, none, 1 (pyserial defaults, the app passes none) |
+| Flow control | none (pyserial default) |
+| Read timeout | 0.02 s |
+| Write timeout | 0.2 s |
+
+The baud menu offers 9600, 19200, 38400, 57600, 76800, 115200, 128000, 250000, 500000, 1000000, and 2000000 (`nexarm_qt.ui.main_window: MainWindow` setup, `cb_baud`). Which of these the firmware accepts is **unconfirmed**.
+
+The app never touches the DTR or RTS lines. pyserial 3.5 asserts both lines when it opens a port (`serial.serialutil: SerialBase.__init__` sets `_dtr_state` and `_rts_state` to `True`). On many ESP32 boards, a change on these lines resets the chip. Whether opening the port resets this arm is **unconfirmed**. pyserial lets you set `dtr` and `rts` before `open()`, so a library can choose the line states. Which states avoid a reset is also **unconfirmed**.
+
+The app reads by polling `in_waiting` every 5 ms and reading whatever is there (`CommManager.rx_loop`).
+
+### Wi-Fi
+
+The arm can also act as a Wi-Fi access point. The app joins the network through Windows `netsh`, pings `192.168.4.1` until it answers, then opens a TCP connection to `192.168.4.1` port `8080` (`CommManager.connect_to_ap_and_socket`, `CommManager.connect_wifi`). The connect timeout is 5 s.
+
+Over TCP the frames are the same bytes as over serial. There is no extra header or length prefix. The app sends with `sendall` and reads with `recv(1024)` into the same buffer that serial uses.
+
+## One frame layout for everything
+
+Every frame in both directions has the same layout (`CommManager.send_packet`):
+
+| Offset | Size | Field | Meaning |
+| --- | --- | --- | --- |
+| 0 | 1 | header | always `FF` |
+| 1 | 1 | header | always `FF` |
+| 2 | 1 | id | who the frame is for, or who sent it |
+| 3 | 1 | length | number of bytes after this one, so params + 2 |
+| 4 | 1 | command | what to do |
+| 5 | length - 2 | params | command arguments, often empty |
+| last | 1 | checksum | see below |
+
+A frame is `length + 4` bytes long. The smallest frame, with no params, is 6 bytes.
+
+This is the Feetech SCS/STS servo bus format. The app uses it for two kinds of frame, and only the `id` byte tells them apart:
+
+- An **arm command** has id `FF` (255). It goes to the arm's main controller, an ESP32. Because the id is `FF`, an arm command starts `FF FF FF`. The third `FF` is the id, not part of the header.
+- A **servo bus frame** has id 1 to 6, one per servo. Here the command byte is a Feetech instruction, such as `03` for write. The app sends these on the same port as arm commands. That the ESP32 passes them to the servo bus is inferred from the app expecting servo replies, and is **unconfirmed** in firmware.
+
+Replies can also come from id `5A` (90), which the app calls `AT32_SYS_ID` (`nexarm_qt.constants`). The firmware version reply reports an ESP32 version and an AT32 version, so the arm likely has a second controller chip. The app never sends to id 90.
+
+Multi-byte numbers are little-endian, so the low byte comes first. The tables use these type names:
+
+| Name | Size | Meaning |
+| --- | --- | --- |
+| `u8` | 1 | unsigned byte, 0 to 255 |
+| `i8` | 1 | signed byte, -128 to 127, sent as two's complement (the app writes `value & 255`) |
+| `u16` | 2 | unsigned, little-endian |
+| `i16` | 2 | signed, little-endian |
+| `u32`, `i32` | 4 | unsigned or signed, little-endian |
+| `f32` | 4 | IEEE 754 float, little-endian |
+
+### The checksum
+
+The checksum is the sum of every byte from `id` through the last param, then bitwise NOT, then keep the low 8 bits. In Python:
+
+```python
+checksum = ~(id + length + command + sum(params)) & 0xFF
+```
+
+The two `FF` header bytes are not in the sum. The id byte is, even when it is `FF`.
+
+Worked on the servo frame that centers servo 1, `FF FF 01 0A 03 29 64 00 08 00 00 D0 07 85`:
+
+```text
+01 + 0A + 03 + 29 + 64 + 00 + 08 + 00 + 00 + D0 + 07 = 0x17A
+low byte 0x7A, NOT 0x7A = 0x85
+```
+
+Worked on the arm command that moves to the home pose, `FF FF FF 10 08 00 00 C8 00 00 00 C8 00 00 00 00 00 E8 03 6D`:
+
+```text
+FF + 10 + 08 + C8 + C8 + E8 + 03 = 0x392   (the zero bytes add nothing)
+low byte 0x92, NOT 0x92 = 0x6D
+```
+
+If you leave the third `FF` out of the sum, you get `0x6C`. That is the mistake to avoid. Both frame kinds use one checksum rule.
+
+The app never checks the checksum on frames it receives (`CommManager.process_buffer`). Our library should check it.
+
+## Servo bus frames
+
+These go straight to one servo. The app uses three of them. The id is the servo number, 1 to 6.
+
+| Instruction | Params | What it does | Safety | Source |
+| --- | --- | --- | --- | --- |
+| `03` write | `u8 41` (register), `u8 acceleration`, `u16 goal_position`, `u16 0` (goal time), `u16 goal_speed` | Move one servo | `motion` | `nexarm_qt.ui.servo_tab: ServoTab.send_servo_cmd` |
+| `03` write | `u8 40` (register), `u8 enable` (1 on, 0 off) | Turn torque on or off for one servo | `motion` | `ServoTab.send_servo_torque` |
+| `02` read | `u8 56` (register), `u8 2` (byte count) | Ask one servo for its present position | `read` | `ServoTab._read_all_fallback` (defined but never called) |
+
+A write sets a run of registers, starting at the register in the first param. The app's constants name four registers (`nexarm_qt.constants`):
+
+| Register | Name in the app | Size |
+| --- | --- | --- |
+| 40 (`28`) | `SERVO_REG_TORQUE` | 1 |
+| 41 (`29`) | `SERVO_REG_ACC` | 1 |
+| 42 (`2A`) | `SERVO_REG_GOAL_POS` | 2 |
+| 56 (`38`) | `SERVO_REG_PRESENT_POS` | 2 |
+
+The move frame writes 7 bytes from register 41, so it also fills registers 44 to 47. The app always sends 0 for 44 and 45 and the speed in 46 and 47. Calling these "goal time" and "goal speed" comes from Feetech's STS register map, not from the app.
+
+Positions are counts from 0 to 4095. One full turn is 4096 counts, and 2048 is the middle (`nexarm_qt.ui.servo_tab: ServoControlWidget.SERVO_ANGLE_PARAMS`). The app limits each slider to a safe range (`ServoControlWidget.SERVO_RANGES`):
+
+| Servo | Lowest count | Highest count |
+| --- | --- | --- |
+| 1 | 341 | 3755 |
+| 2 | 1195 | 2901 |
+| 3 | 1024 | 3072 |
+| 4 | 683 | 3413 |
+| 5 | 1024 | 3072 |
+| 6 | 1024 | 2731 |
+
+The speed unit is likely counts per second. The app computes speed as `distance * 1000 / time_ms * 1.2`, clamped to 10 through 3400 (`ServoTab._calc_time_based_speed`). The acceleration unit is **unconfirmed**. The app defaults are acceleration 100 and speed 2000.
+
+The servo page's **All Home** button sends a move to 2048 for servos 1 to 6, 2 ms apart, with each servo's current acceleration and speed (`ServoTab.servo_home`). With the defaults the frames are:
+
+```text
+FF FF 01 0A 03 29 64 00 08 00 00 D0 07 85
+FF FF 02 0A 03 29 64 00 08 00 00 D0 07 84
+FF FF 03 0A 03 29 64 00 08 00 00 D0 07 83
+FF FF 04 0A 03 29 64 00 08 00 00 D0 07 82
+FF FF 05 0A 03 29 64 00 08 00 00 D0 07 81
+FF FF 06 0A 03 29 64 00 08 00 00 D0 07 80
+```
+
+Dragging a slider sends a move frame at most once every 50 ms per servo (`ServoTab.flush_pending_servo_cmds`). Moving a slider on a servo whose torque is off first sends a torque-on frame for it.
+
+## Arm commands
+
+Every row below is an arm command, so every frame starts `FF FF FF`. The params column lists the fields in order. "none" means a 6-byte frame such as `FF FF FF 02 0B F3`.
+
+Units are inferred from the app's labels and scaling. Distances are in millimeters, because the UI labels say "mm". Pitch goes on the wire in tenths of a degree, because the app multiplies by 10 before sending. Roll is whole degrees. The claw unit is **unconfirmed**. The UI allows -90 to 90.
+
+Sources in this table are in `nexarm_qt.ui` unless they say otherwise.
+
+| ID | Name in source | Params | What it does | Safety | Source |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `CMD_FIRMWARE_VERSION_CHECK` | none | Ask for firmware versions | `read` | `system_tab: SystemTab._read_firmware_versions` |
+| 2 | `CMD_CHECK_BAT_LEVEL_CHECK` | none | Ask for the supply voltage | `read` | `system_tab: SystemTab.setup_ui_manual` (`btn_bat`) |
+| 3 | `CMD_ACTION_GROUP_RUN` | `u8 group` (0 to 255) | Play an action group stored on the arm | `motion` | `servo_tab: ServoTab.setup_ui` (`btn_run_board`) |
+| 4 | `CMD_ACTION_GROUP_STOP` | none | Stop a playing action group | `motion` | `servo_tab: ServoTab.act_stop` |
+| 5 | `CMD_ACTION_GROUP_DOWNLOAD` | `u8 group`, `u8 frame_total`, `u8 frame_number` (from 1), `u8 6`, `u16 time_ms`, then 6 times: `u8 servo_id`, `u16 position`, `u8 acceleration`, `u16 speed` | Store one step of an action group. The app sends one frame per step, 150 ms apart. | `persistent` | `servo_tab: ServoTab.act_dl` |
+| 8 | `CMD_COORDINATE_SET` | `i16 pitch` (0.1°), `i16 x_mm`, `i16 y_mm`, `i16 z_mm`, `i16 roll` (°), `i16 claw`, `u16 time_ms` | Move the tool to a pose with inverse kinematics, over `time_ms` | `motion` | `coord_tab: CoordTab.send_coordinate_move`, `arm_3d_widget: Arm3DWidget._send_coordinate` |
+| 9 | `CMD_BUZZER_SET` | `u32 on_ms`, `u32 off_ms`, `u16 count`, `u16 frequency_hz` | Beep. App defaults are 100, 100, 2, 2000. | `read` (sound only) | `system_tab: SystemTab.set_buzzer` |
+| 11 | `CMD_GET_CUR_COORDS` | none | Ask for the current pose and servo positions | `read` | `coord_tab: CoordTab` (`btn_get`), `main_window: MainWindow.on_nav_changed` |
+| 13 | `CMD_SET_SINGLE_MOTOR` | `u8 motor` (1 to 4), `i8 speed` (-100 to 100) | Run one chassis motor | `motion` | `peripheral_tab: PeripheralTab._on_motor_slide` |
+| 14 | `CMD_STOP_ALL_MOTOR` | none | Stop all chassis motors | `motion` | `peripheral_tab: PeripheralTab._mec_stop`, `_tank_stop`, `btn_stop_all` |
+| 15 | `CMD_SET_MOTOR_SPEED` | 4 times `i8 speed` (-100 to 100) | Set all four chassis motors at once | `motion` | `peripheral_tab: PeripheralTab.send_multi_motors` |
+| 16 | `CMD_CONVEYOR_SET` | `i8 speed` (-100 to 100, 0 stops) | Run the conveyor belt | `motion` | `peripheral_tab: PeripheralTab` (`btn_conv_run`, `btn_conv_stop`) |
+| 17 | `CMD_STEPPER_RESET` | none | Reset the slide rail stepper. Whether it homes the rail is **unconfirmed**. | `motion` | `peripheral_tab: PeripheralTab` (`btn_step_rst`) |
+| 18 | `CMD_STEPPER_DIV` | `u8 code`. The app maps divider 1, 2, 4, 8, 16, 32 to code 0, 1, 2, 3, 7, 7. | Set stepper microstepping | `unknown` | `peripheral_tab: PeripheralTab.send_stepper_div` |
+| 19 | `CMD_STEPPER_RUN` | `i32 steps` (-100000 to 100000) | Move the slide rail | `motion` | `peripheral_tab: PeripheralTab.send_stepper` |
+| 23 | `CMD_ACTION_GROUP_ERASE` | `u8 group` | Erase a stored action group | `persistent` | `servo_tab: ServoTab.setup_ui` (`btn_erase`) |
+| 30 | `CMD_SET_ESPNOW_CHANNEL` | `u8 channel` (0 to 14) | Set the ESP-NOW radio channel | `unknown` | `peripheral_tab: PeripheralTab.send_channel` |
+| 31 | `CMD_SET_GLOBAL_ACC` | `u8 acceleration` (0 to 254) | Set the ESP-NOW sync acceleration | `unknown` | `peripheral_tab: PeripheralTab.send_sync_acc` |
+| 33 | `CMD_ESPNOW_SYNC_CTRL` | `u8 enable` | Two button pairs send these same bytes: "Enable ESP-NOW" and "Disable (WiFi Mode)", and "Sync on" and "Sync off". With sync on, the arm may follow another arm. | `unknown` | `peripheral_tab: PeripheralTab` (`btn_esp_on`, `btn_esp_off`, `btn_sync_on`, `btn_sync_off`) |
+| 34 | `CMD_MECANUM_CONTROL` | `i8 vx`, `i8 vy`, `i8 turn` (each -100 to 100) | Drive a mecanum chassis | `motion` | `peripheral_tab: PeripheralTab._send_mec_combined` |
+| 35 | `CMD_TANK_CONTROL` | `i8 speed`, `i8 turn` | Drive a tank chassis | `motion` | `peripheral_tab: PeripheralTab._on_tank_pressed` |
+| 36 | `CMD_SET_PEER_MAC` | 6 times `u8`, the MAC address | Pair with one ESP-NOW peer | `unknown` | `peripheral_tab: PeripheralTab.send_mac_pair` |
+| 40 | `CMD_COLOR_TRACK` | `u8 enable`, `u8 color` (1 red, 2 green, 3 blue). Stop sends `0, 0`. | Follow a colored object | `motion` | `ai_tab: AITab.init_tracking_ui` |
+| 41 | `CMD_FACE_TRACK` | `u8 enable` | Follow a face | `motion` | `ai_tab: AITab.init_tracking_ui` |
+| 43 | `CMD_APRILTAG_TRACK` | `u8 enable` | Follow an AprilTag | `motion` | `ai_tab: AITab.init_tracking_ui` |
+| 44 | `CMD_APRILTAG_GRAB` | `u8 enable` | Pick up an AprilTag object | `motion` | `ai_tab: AITab.init_grabbing_ui` |
+| 45 | `CMD_APRILTAG_SET_OFFSET` | `f32 x`, `f32 y`, `f32 z` (each -200 to 200, unit **unconfirmed**), `u8 0`, `u8 0` | Save the camera offset for AprilTag grabbing. The app also saves it to a local file. | `unknown` | `ai_calibration_widget: AICalibrationWidget.save_offsets` |
+| 46 | `CMD_COLOR_GRAB` | Start sends `u8 1`, `u8 color` (1 red, 2 green, 3 blue). Stop sends `u8 0` alone. | Pick up a colored object | `motion` | `ai_tab: AITab.init_grabbing_ui` |
+| 47 | `CMD_LLM_CONTROL` | `u8 enable` | Start or stop the large language model mode | `motion` | `ai_tab: AITab.init_grabbing_ui` |
+| 48 | `CMD_GARBAGE_GRAB` | `u8 enable` | Start or stop waste sorting | `motion` | `ai_tab: AITab.init_grabbing_ui` |
+| 49 | `CMD_CALIBRATION` | `u8 step`: 1 start align, 2 lower and test grab, 3 lift and reset, 0 stop | Camera calibration routine | `motion` | `ai_calibration_widget: AICalibrationWidget.send_cmd` |
+| 50 | `CMD_ARM_MOVE_INC` | `i16 dx_mm`, `i16 dy_mm`, `i16 dz_mm`, `i16 dpitch` (0.1°), `i16 droll`, `i16 dclaw`, `u16 time_ms` | Move the tool by a step from where it is. The field order differs from command 8, which puts pitch first. | `motion` | `coord_tab: CoordTab.adjust_coord` |
+| 52 | `CMD_SET_SERVO_ID` | `u8 old_id`, `u8 new_id` | Change a servo's bus ID | `persistent` | `servo_advanced_tab: ServoAdvancedTab.set_servo_id` |
+| 53 | `CMD_SET_SERVO_MODE` | `u8 servo_id`, `u8 mode`: 0 position, 1 wheel or motor, 2 PWM, 3 stepper | Change a servo's operating mode | `persistent` (inferred, Feetech stores the mode) | `servo_advanced_tab: ServoAdvancedTab.set_servo_mode` |
+| 56 | `CMD_SET_MOVE_ACC` | `u8 acceleration` (1 to 254) | Set the arm's global motion acceleration | `persistent` (inferred, factory reset clears "global accel") | `system_tab: SystemTab.set_move_acc` |
+| 57 | `CMD_SET_POS_OFFSET` | `u8 servo_id`, `i16 offset` (-2047 to 2047 counts) | Set a servo's zero offset. The app also sends this when you leave the offset box, as a live preview. | `persistent` | `servo_advanced_tab: ServoAdvancedTab.set_pos_offset`, `_preview_offset` |
+| 58 | `CMD_GET_POS_OFFSET` | `u8 servo_id` | Ask for a servo's zero offset | `read` | `servo_advanced_tab: ServoAdvancedTab.get_pos_offset`, `nexarm_qt.comm_manager: CommManager._read_all_offsets` |
+| 59 | `CMD_SET_PID_PARAM` | `u8 servo_id`, `u8 p`, `u8 i`, `u8 d`, `u16 min_force` | Set a servo's PID gains and minimum start force | `persistent` | `servo_advanced_tab: ServoAdvancedTab.set_pid_param` |
+| 60 | `CMD_GET_PID_PARAM` | `u8 servo_id` | Ask for a servo's PID gains | `read` | `servo_advanced_tab: ServoAdvancedTab.get_pid_param` |
+| 61 | `CMD_SET_TORQUE` | `u8 enable` | Torque on or off for all servos at once | `motion` | `servo_tab: ServoTab.servo_torque_on_all`, `servo_torque_off_all` |
+| 62 | `CMD_SET_BT_MODE` | `u8 mode`: 1 PS3 controller, 0 BLE | Switch the Bluetooth mode | `unknown` | `system_tab: SystemTab.setup_ui_manual` (`btn_ps3`, `btn_ble`) |
+| 63 | `CMD_SET_KINEMATICS_PARAM` | 9 times `f32`, in this order: `linkage1`, `linkage2`, `linkage2_perp`, `linkage3`, `linkage3_perp`, `linkage4`, `fixed_offset`, `base_radius`, `base_high` | Set the arm's link lengths for kinematics. App defaults are 110.45, 225.0, 36.97, 145.0, 0.0, 130.23, 0.0, 50.0, 70.5. | `persistent` | `system_tab: SystemTab.send_kinematics_config` |
+| 64 | `CMD_GET_KINEMATICS_PARAM` | none | Ask for the link lengths | `read` | `system_tab: SystemTab._build_kinematics_config` (`btn_read_kin`) |
+| 65 | `CMD_GET_REAL_JOINT_ANGLES` | none | Ask for all six servo positions | `read` | `servo_tab: ServoTab.read_and_sync`, `_get_actual_positions` |
+| 71 | `CMD_SERVO_READ_OVERLOAD` | `u8 servo_id` | Ask for a servo's overload settings | `read` | `servo_advanced_tab: ServoAdvancedTab.read_overload` |
+| 72 | `CMD_SERVO_WRITE_OVERLOAD` | `u8 servo_id`, `u8 torque` (0 to 254), `u8 time` (units of 10 ms), `u8 threshold` (0 to 254) | Set a servo's overload protection | `persistent` (inferred) | `servo_advanced_tab: ServoAdvancedTab.set_overload` |
+| 73 | `CMD_SERVO_READ_BAUD` | `u8 servo_id` | Ask for a servo's baud code | `read` | `servo_advanced_tab: ServoAdvancedTab.read_baud` |
+| 74 | `CMD_SERVO_WRITE_BAUD` | `u8 servo_id` (254 means every servo), `u8 code`: 0 1M, 1 500K, 2 250K, 4 115200, 5 76800, 6 57600, 7 38400 | Change a servo's bus baud rate | `persistent` | `servo_advanced_tab: ServoAdvancedTab.set_baud`, `set_baud_all`, `recover_baud_all_1m` |
+| 75 | `CMD_SERVO_READ_MAX_TORQUE` | `u8 servo_id` | Ask for a servo's torque limit | `read` | `servo_advanced_tab: ServoAdvancedTab.read_max_torque` |
+| 76 | `CMD_SERVO_WRITE_MAX_TORQUE` | `u8 servo_id`, `u16 torque` (0 to 1000) | Set a servo's torque limit | `persistent` | `servo_advanced_tab: ServoAdvancedTab.set_max_torque` |
+| 79 | `CMD_SET_COORD_LIMITS` | 12 times `i16`: x min, x max, y min, y max, z min, z max (mm), pitch min, pitch max (0.1°), roll min, roll max, claw min, claw max | Set the allowed workspace. App defaults are 50, 450, -350, 350, 0, 500, -90°, 90°, -90, 90, -90, 90. | `persistent` | `system_tab: SystemTab.set_coord_limits` |
+| 80 | `CMD_GET_COORD_LIMITS` | none | Ask for the workspace limits | `read` | `system_tab: SystemTab.read_coord_limits` |
+| 81 | `CMD_GESTURE_TRACK` | `u8 enable` | Start or stop hand gesture control | `motion` | `ai_tab: AITab.init_tracking_ui` |
+| 83 | `CMD_SET_PS3_MAC` | 6 times `u8`, the MAC address | Set the paired PS3 controller | `persistent` (factory reset clears it) | `peripheral_tab: PeripheralTab.send_ps3_mac` |
+| 84 | `CMD_FACTORY_RESET` | none | Reset coordinate limits, servo offsets, global acceleration, chassis settings, kinematics, and the PS3 MAC. The tooltip says it also sets every servo to 1M baud, PID 32-0-32, and min force 25. | `persistent` | `system_tab: SystemTab.setup_ui_manual` (`btn_factory_reset`) |
+| 85 | `CMD_SET_CHASSIS_CONFIG` | `u8 type` (0 none, 1 mecanum, 2 tank), `f32 wheel_diameter`, `f32 wheel_base`, `f32 track_width`, 4 times `u8 0`, `u8 max_speed` (1 to 100) | Describe the chassis the arm sits on | `persistent` | `system_tab: SystemTab.set_chassis_config` |
+| 86 | `CMD_GET_CHASSIS_CONFIG` | none | Ask for the chassis settings | `read` | `system_tab: SystemTab.read_chassis_config` |
+| 87 | `CMD_SCAN_WIFI_CHANNELS` | none | Ask the arm to survey Wi-Fi channels. The "Refresh (Broadcast)" button sends these same bytes. | `read` | `peripheral_tab: PeripheralTab` (`btn_scan_ch`, `btn_mac_scan`) |
+| 88 | `CMD_SERVO_CALI_POS` | `u8 servo_id` | Make a servo's current position its new center. The app warns this cannot be undone. | `persistent` | `servo_tab: ServoTab.servo_cali_all`, `servo_advanced_tab: ServoAdvancedTab.cali_pos`, `cali_pos_all` |
+| 120 | `CMD_ACTION_EDIT_ENTER` | none | Enter on-arm action editing | `unknown` | `teach_tab: TeachTab._ae_enter` |
+| 121 | `CMD_ACTION_EDIT_EXIT` | none | Leave action editing | `unknown` | `teach_tab: TeachTab._ae_exit` |
+| 122 | `CMD_ACTION_EDIT_START` | none | Start recording | `unknown` | `teach_tab: TeachTab._ae_rec_start` |
+| 123 | `CMD_ACTION_EDIT_STOP` | none | Stop recording | `unknown` | `teach_tab: TeachTab._ae_rec_stop` |
+| 124 | `CMD_ACTION_EDIT_PLAY` | none | Play the recording | `motion` | `teach_tab: TeachTab._ae_play` |
+| 125 | `CMD_ACTION_EDIT_PLAY_STOP` | none | Stop playback | `motion` | `teach_tab: TeachTab._ae_play_stop` |
+| 126 | `CMD_ACTION_EDIT_CLEAR` | none | Clear the recording. Whether it is stored is **unconfirmed**. | `unknown` | `teach_tab: TeachTab._ae_clear` |
+| 127 | `CMD_ACTION_EDIT_QUERY` | none | Ask for the editing status | `read` | `teach_tab: TeachTab._ae_query` |
+| 128 | `CMD_SYNC_TEACH_ENTER` | none | Enter teaching from a second, "sync" arm | `unknown` | `teach_tab: TeachTab._st_enter` |
+| 129 | `CMD_SYNC_TEACH_EXIT` | none | Leave sync teaching | `unknown` | `teach_tab: TeachTab._st_exit` |
+| 130 | `CMD_SYNC_TEACH_REC_START` | none | Start recording | `unknown` | `teach_tab: TeachTab._st_rec_start` |
+| 131 | `CMD_SYNC_TEACH_REC_STOP` | none | Stop recording | `unknown` | `teach_tab: TeachTab._st_rec_stop` |
+| 132 | `CMD_SYNC_TEACH_PLAY` | none | Play the recording | `motion` | `teach_tab: TeachTab._st_play` |
+| 133 | `CMD_SYNC_TEACH_PLAY_STOP` | none | Stop playback | `motion` | `teach_tab: TeachTab._st_play_stop` |
+| 134 | `CMD_SYNC_TEACH_CLEAR` | none | Clear the recording. Whether it is stored is **unconfirmed**. | `unknown` | `teach_tab: TeachTab._st_clear` |
+| 135 | `CMD_SYNC_TEACH_QUERY` | none | Ask for the sync teaching status | `read` | `teach_tab: TeachTab._st_query` |
+
+The coordinate page's **RESET** button sends command 8 once with X 200, Y 0, Z 200, pitch 0, roll 0, claw 0, and 1000 ms (`coord_tab: CoordTab.home_all`):
+
+```text
+FF FF FF 10 08 00 00 C8 00 00 00 C8 00 00 00 00 00 E8 03 6D
+```
+
+### Commands the app defines but never sends
+
+`nexarm_qt.constants` names these commands, but no code in the app sends them. Their params are **unconfirmed** and their safety is `unknown`:
+
+| ID | Name in source |
+| --- | --- |
+| 6 | `CMD_FKINE_RESULT_GET` (the app does parse a reply with this id, see below) |
+| 7 | `CMD_IKINE_RESULT_GET` |
+| 10 | `CMD_OLED_SET` |
+| 12 | `CMD_OLED_ICON` |
+| 22 | `CMD_BUTTON_EVENT` |
+| 42 | `CMD_SELF_LEARN_TRACK` |
+| 54 | `CMD_ARM_RESET` |
+| 55 | `CMD_READ_ALL_SERVOS` |
+| 66 | `CMD_GET_REAL_TCP_POSE` |
+| 68 | `CMD_LEROBOT_MODE` |
+| 69 | `CMD_PC_SYNC_TEACH` |
+| 70 | `CMD_SYNC_WRITE_SERVOS` |
+| 77 | `CMD_SERVO_READ_ANGLE_LIMIT` (the app does parse its reply) |
+| 78 | `CMD_SERVO_WRITE_ANGLE_LIMIT` |
+| 82 | `CMD_MOVE_INC` |
+| 89 | `CMD_SET_INTERP_MODE` |
+| 90 to 94 | `CMD_FIRMWARE_UPDATE`, `CMD_FW_START`, `CMD_FW_DATA`, `CMD_FW_END`, `CMD_FW_QUERY` |
+
+The firmware update commands, 90 to 94, are `persistent` by their names. Never send them.
+
+## What the arm sends back
+
+### How the app reads frames
+
+The app keeps one receive buffer for serial and Wi-Fi (`CommManager.rx_loop`, `CommManager.process_buffer`). Whenever bytes arrive, it does this:
+
+1. Add the bytes to the buffer.
+2. If the new bytes contain no `FF`, decode them as UTF-8 text and show them in the log.
+3. While the buffer holds at least 7 bytes, look at the front. If the first two bytes are not `FF FF`, drop one byte and look again.
+4. Read `length` from byte 3. If the buffer holds fewer than `length + 4` bytes, wait for more.
+5. Cut the frame off the front. Use byte 2 as the id, byte 4 as the command, and the bytes between them and the checksum as the data.
+
+The app ignores the checksum. It also waits for 7 bytes before parsing, so a 6-byte frame with no data sits in the buffer until more bytes arrive.
+
+### Replies to arm commands
+
+These come from id 255 or id 90. "Data" starts at byte 5. The app handles each command id like this (`CommManager.handle_packet`, `ServoTab.on_packet_received`):
+
+| Cmd | Data | Notes |
+| --- | --- | --- |
+| 1 | `u8 u8 u8` ESP32 version, then optionally `u8 u8 u8` AT32 version | Shown as `major.minor.patch` |
+| 2 | `u16 millivolts` | The app divides by 1000 to show volts |
+| 6 and 11 | `i16 x_mm`, `i16 y_mm`, `i16 z_mm`, `i16 pitch` (0.1°), `i16 roll` (°), `i16 claw`, then 6 times `i16 servo_position` (counts) | 24 bytes or more. The pose and servo positions in one frame. |
+| 58 | `u8 servo_id`, `i16 offset` | If the value falls outside -2047 to 2047, the app reads the low 12 bits as sign and magnitude: bit 11 is the sign, bits 0 to 10 the size |
+| 60 | `u8 servo_id`, `u8 p`, `u8 i`, `u8 d`, `u16 min_force` | A shorter reply carries only the servo id |
+| 64 | 9 times `f32`, same order as command 63 | 36 bytes |
+| 65 | 6 times: `i16 position` (counts), `i16 angle` (0.1°) | The app uses only the positions |
+| 71 | `u8 servo_id`, `u8 torque`, `u8 time`, then optionally `u8 threshold` | |
+| 73 | `u8 servo_id`, `u8 baud_code` | Codes as in command 74 |
+| 75 | `u8 servo_id`, `u16 torque` | |
+| 77 | `u8 servo_id`, `u8`, `u8` | The app passes on the three bytes as they are. The meaning of the last two is **unconfirmed**. |
+| 80 | 12 times `i16`, same order as command 79 | Pitch values are in 0.1° |
+| 86 | `u8 type`, `f32 wheel_diameter`, `f32 wheel_base`, `f32 track_width`, 4 unused bytes, `u8 max_speed` | 18 bytes |
+| 87 | 13 times: `u8 access_point_count`, `i8 rssi` | One pair per Wi-Fi channel, 1 to 13 |
+| 127 | `u8 editing`, `u8 recording`, `u8 playing`, `u16 frame_count` | |
+| 135 | `u8 editing`, `u8 recording`, `u8 playing`, `u16 frame_count`, `u8 overflow` | |
+
+A reply to command 1 from the arm would look like `FF FF FF 08 01 e1 e2 e3 a1 a2 a3 chk`. This frame shape is inferred from the parser. Nobody has captured one yet.
+
+### Replies from a servo
+
+A servo answers a read with a normal Feetech status frame. The app accepts one from id 1 to 6 when byte 4 is `00` and the data is exactly 2 bytes. It reads those 2 bytes as the position, as an `i16`. If the value is negative, it adds 65536. Byte 4 is the servo's error byte, not a command. For example, servo 1 at 2048 would answer `FF FF 01 04 00 00 08 F2`. That example is inferred from the Feetech format and the parser. Nobody has captured one yet.
+
+### Text lines
+
+The firmware also prints plain text on the same port. The app shows a chunk of received bytes as text only when the chunk contains no `FF`. The camera calibration widget reads lines that contain `[校准]` ("calibration") to get the camera's pixel error (`ai_calibration_widget: AICalibrationWidget.process_line`). A library must expect text and frames mixed in one byte stream.
+
+### The position stream
+
+The app never polls for the pose on a timer. It asks for command 11 only when you press **Get** or switch to the coordinate page. The 3D view still updates whenever a command 11 frame arrives. This suggests the arm sends command 11 frames on its own, but it is **unconfirmed**. How often it sends them is also **unconfirmed**.
+
+## What the app sends when it connects
+
+Right after a serial or Wi-Fi connection opens, the app reads the zero offset of servos 1 to 6, 50 ms apart (`CommManager._read_all_offsets`):
+
+```text
+FF FF FF 03 3A 01 C2
+FF FF FF 03 3A 02 C1
+FF FF FF 03 3A 03 C0
+FF FF FF 03 3A 04 BF
+FF FF FF 03 3A 05 BE
+FF FF FF 03 3A 06 BD
+```
+
+These are all `read` commands. The app sends nothing that moves the arm until you press a button.
+
+## Things in the app to watch out for
+
+- A command 8 or 50 frame packs `time_ms` as `u16`, so 65535 ms is the most it can carry. The app's time box allows up to 1,000,000. A larger value makes `struct.pack` fail, and the app prints an error and sends nothing.
+- The app turns floats into integers with `int()`, which drops the fraction. Pitch 12.37° goes out as 123 tenths, and roll 4.9 goes out as 4.
+- Servo IDs in the advanced servo page go up to 255. The app itself uses 254 to mean every servo (`ServoAdvancedTab.set_baud_all`), so a typed 254 likely reaches every servo.
+- Divider 16 and divider 32 both map to stepper code 7 (`PeripheralTab.send_stepper_div`). That may be a bug in the app.
+- The 3D view converts servo counts to joint angles with centers 2048, 2048, 1198, 1238, 2048, 2048 and directions 1, 1, -1, -1, -1, -1 (`arm_3d_widget: Arm3DWidget._servo_to_angles`). So 2048 on servos 3 and 4 is not their straight position. Its docstring calls this the "firmware formula".
+
+## How the facts were checked
+
+The script unpacks the bundle with pyinstxtractor-ng and decompiles with decompyle3. decompyle3 could not rebuild some functions. Those include `CommManager.rx_loop`, `CommManager._connect_serial_worker`, the Wi-Fi connect and scan helpers, `ServoTab.flush_pending_servo_cmds`, and `SystemTab.set_buzzer`. Facts about those functions come from their Python 3.8 bytecode listings, which the script writes next to the decompiled code.
+
+decompyle3 also misplaces code. In `CoordTab.home_all` it put the send inside the loop, which would make RESET send seven frames. The bytecode shows the send after the loop, so RESET sends one frame. `PeripheralTab._send_mec_combined` had the same problem. Every frame-building function used on this page was checked against its bytecode for loop placement.
+
+The frames in [`tests/fixtures/golden_frames.json`](../tests/fixtures/golden_frames.json) were rebuilt with the same steps as `CommManager.send_packet` and the functions named in each entry's `source`.
+
+## Open questions
+
+These need a real arm, a serial capture, or the firmware to settle:
+
+1. Does opening the port reset the ESP32, and which DTR and RTS states prevent it?
+2. Which host baud rates does the firmware accept, besides 1,000,000?
+3. Does the arm send command 11 frames on its own? How often, and does any command turn the stream on or off?
+4. Does the ESP32 forward every frame with id 1 to 253 to the servo bus? Does it forward servo replies back unchanged?
+5. Do arm replies carry a correct checksum? The app never checks.
+6. What are the units of the claw value, the servo acceleration, and the AprilTag offset?
+7. Which `unknown` commands store their setting: 18, 30, 31, 33, 36, 45, 62, and the teach commands 120 to 123, 126, and 128 to 131, 134?
+8. What do the defined but unsent commands do, and what params do they take? This includes 54 `CMD_ARM_RESET` and 68 `CMD_LEROBOT_MODE`.
+9. What do the last two bytes of the command 77 reply mean?
+10. What does command 17 do to the slide rail?
