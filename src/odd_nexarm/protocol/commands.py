@@ -62,8 +62,9 @@ class Safety(StrEnum):
 class Wire:
     """How one field travels, and which values it accepts.
 
-    `fmt` is a `struct` format code. The value times `scale`, rounded to the nearest integer, goes on the wire and
-    must lie in `low` to `high`. Python ints and floats carry no size, so this is where a size comes from.
+    `fmt` is a `struct` format code. `low` and `high` are the lowest and highest numbers on the wire, so a value
+    must lie in `low / scale` to `high / scale`. The value times `scale`, rounded to the nearest integer, goes on the
+    wire. Python ints and floats carry no size, so this is where a size comes from.
     """
 
     fmt: str
@@ -78,7 +79,7 @@ class Wire:
         return number / self.scale if self.scale != 1 else number
 
     def accepts(self, value: float) -> bool:
-        return math.isfinite(value) and self.low <= self.to_wire(value) <= self.high
+        return math.isfinite(value) and self.from_wire(self.low) <= value <= self.from_wire(self.high)
 
 
 U8 = Annotated[int, Wire("B", 0, 0xFF)]
@@ -211,7 +212,7 @@ class Command(ABC):
             if param.whole and not _is_whole(value):
                 raise ValueError(f"{param.name} {value!r} is not a whole number")
             if not param.wire.accepts(value):
-                low, high = param.wire.low / param.wire.scale, param.wire.high / param.wire.scale
+                low, high = param.wire.from_wire(param.wire.low), param.wire.from_wire(param.wire.high)
                 raise ValueError(f"{param.name} {value!r} is outside {low:g}..{high:g}")
 
 

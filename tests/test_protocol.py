@@ -146,6 +146,14 @@ def test_golden_frame(frame: FixtureFrame) -> None:
             "pitch 3276.8 is outside -3276.8..3276.7",
         ),
         (
+            lambda: MoveTo(pitch=-3276.85, x=200, y=0, z=200, roll=0, claw=0, time_ms=1000),
+            "pitch -3276.85 is outside -3276.8..3276.7",
+        ),
+        (
+            lambda: MoveTo(pitch=3276.74, x=200, y=0, z=200, roll=0, claw=0, time_ms=1000),
+            "pitch 3276.74 is outside -3276.8..3276.7",
+        ),
+        (
             lambda: MoveTo(pitch=float("nan"), x=200, y=0, z=200, roll=0, claw=0, time_ms=1000),
             "pitch nan is outside",
         ),
@@ -198,6 +206,13 @@ def test_fraction_in_a_whole_number_field_is_refused(cls: type[Command], fields:
 def test_whole_number_field_takes_a_float_with_no_fraction() -> None:
     move = MoveServo(**json.loads('{"servo": 1, "acceleration": 100.0, "position": 2048.0, "speed": 2000}'))
     assert encode(move) == bytes.fromhex("FF FF 01 0A 03 29 64 00 08 00 00 D0 07 85")
+
+
+def test_pitch_at_each_end_of_its_range_is_taken() -> None:
+    lowest = MoveTo(pitch=-3276.8, x=0, y=0, z=0, roll=0, claw=0, time_ms=0)
+    highest = MoveTo(pitch=3276.7, x=0, y=0, z=0, roll=0, claw=0, time_ms=0)
+    assert encode(lowest) == bytes.fromhex("FF FF FF 10 08 00 80 00 00 00 00 00 00 00 00 00 00 00 00 68")
+    assert encode(highest) == bytes.fromhex("FF FF FF 10 08 FF 7F 00 00 00 00 00 00 00 00 00 00 00 00 6A")
 
 
 def test_pitch_goes_out_in_tenths_rounded() -> None:
