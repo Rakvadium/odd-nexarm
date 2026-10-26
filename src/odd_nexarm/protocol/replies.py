@@ -332,5 +332,13 @@ def _cut_lines(text: bytes, out: list[Inbound]) -> bytes:
         else:
             return text
         visible = "".join(char for char in line.decode("utf-8", errors="ignore") if char >= " ")
-        if not set(visible) <= {"Z", " "}:
+        if _has_text(visible):
             out.append(TextLine(visible))
+
+
+def _has_text(line: str) -> bool:
+    """False for a line that is empty or holds only `Z` and spaces. The app hides those lines.
+
+    Why the app hides `Z` is unconfirmed.
+    """
+    return any(char not in "Z " for char in line)
