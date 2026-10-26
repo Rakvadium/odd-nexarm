@@ -130,7 +130,7 @@ A write sets a run of registers, starting at the register in the first param. Th
 
 The move frame writes 7 bytes from register 41, so it also fills registers 44 to 47. The app always sends 0 for 44 and 45 and the speed in 46 and 47. Calling these "goal time" and "goal speed" comes from Feetech's STS register map, not from the app.
 
-Positions are counts from 0 to 4095. One full turn is 4096 counts, and 2048 is the middle (`nexarm_qt.ui.servo_tab: ServoControlWidget.SERVO_ANGLE_PARAMS`). The app limits each slider to a safe range (`ServoControlWidget.SERVO_RANGES`):
+Positions are counts. One full turn is 4096 counts, and 2048 is the middle. `nexarm_qt.ui.servo_tab: ServoControlWidget.SERVO_ANGLE_PARAMS` gives every servo the range 0 to 4096, and the parser for servo replies accepts the same range (see [Replies from a servo](#replies-from-a-servo)). A 12-bit position holds 0 to 4095, so 4096 is likely one past the top. That is inferred from the Feetech format. The app limits each slider to a narrower safe range (`ServoControlWidget.SERVO_RANGES`):
 
 | Servo | Lowest count | Highest count |
 | --- | --- | --- |
@@ -170,7 +170,7 @@ Sources in this table are in `nexarm_qt.ui` unless they say otherwise.
 | 2 | `CMD_CHECK_BAT_LEVEL_CHECK` | none | Ask for the supply voltage | `read` | `system_tab: SystemTab.setup_ui_manual` (`btn_bat`) |
 | 3 | `CMD_ACTION_GROUP_RUN` | `u8 group` (0 to 255) | Play an action group stored on the arm | `motion` | `servo_tab: ServoTab.setup_ui` (`btn_run_board`) |
 | 4 | `CMD_ACTION_GROUP_STOP` | none | Stop a playing action group | `motion` | `servo_tab: ServoTab.act_stop` |
-| 5 | `CMD_ACTION_GROUP_DOWNLOAD` | `u8 group`, `u8 frame_total`, `u8 frame_number` (from 1), `u8 6`, `u16 time_ms`, then 6 times: `u8 servo_id`, `u16 position`, `u8 acceleration`, `u16 speed` | Store one step of an action group. The app sends one frame per step, 150 ms apart. | `persistent` | `servo_tab: ServoTab.act_dl` |
+| 5 | `CMD_ACTION_GROUP_DOWNLOAD` | `u8 group`, `u8 frame_total`, `u8 frame_number` (from 1), `u8 6` (the servo count, always the literal 6), `u16 time_ms`, then for servos 1 to 6 in order: `u8 servo_id`, `u16 position`, `u8 acceleration`, `u16 speed` | Store one step of an action group. The app sends one frame per step, 150 ms apart. The app computes each speed. See [How command 5 gets its speeds](#how-command-5-gets-its-speeds). | `persistent` | `servo_tab: ServoTab.act_dl` |
 | 8 | `CMD_COORDINATE_SET` | `i16 pitch` (0.1°), `i16 x_mm`, `i16 y_mm`, `i16 z_mm`, `i16 roll` (°), `i16 claw`, `u16 time_ms` | Move the tool to a pose with inverse kinematics, over `time_ms` | `motion` | `coord_tab: CoordTab.send_coordinate_move`, `arm_3d_widget: Arm3DWidget._send_coordinate` |
 | 9 | `CMD_BUZZER_SET` | `u32 on_ms`, `u32 off_ms`, `u16 count`, `u16 frequency_hz` | Beep. App defaults are 100, 100, 2, 2000. | `read` (sound only) | `system_tab: SystemTab.set_buzzer` |
 | 11 | `CMD_GET_CUR_COORDS` | none | Ask for the current pose and servo positions | `read` | `coord_tab: CoordTab` (`btn_get`), `main_window: MainWindow.on_nav_changed` |
@@ -248,6 +248,22 @@ The coordinate page's **RESET** button sends command 8 once with X 200, Y 0, Z 2
 FF FF FF 10 08 00 00 C8 00 00 00 C8 00 00 00 00 00 E8 03 6D
 ```
 
+### How command 5 gets its speeds
+
+An action group step stores a position and an acceleration for each servo, and a time for the whole step. It stores no speed. `ServoTab.act_dl` works out a speed for each servo with `ServoTab._calc_time_based_speed`:
+
+```python
+if time_ms > 0:
+    speed = int(abs(target - current) * 1000 / time_ms * 1.2)
+else:
+    speed = 3400
+speed = min(max(speed, 10), 3400)
+```
+
+For the first step, `current` is the arm's position. `ServoTab._get_actual_positions` sends command 65, waits for the reply, and falls back to the last positions it has. For each later step, `current` is the previous step's target. So the speeds in a stored group depend on where the arm was when you downloaded it.
+
+The app keeps only the low 16 bits of `time_ms`, `position`, and `speed`, and the low 8 bits of `acceleration`. It masks with `& 255` and `>> 8 & 255` instead of `struct.pack`, so a step time over 65535 ms wraps without any error.
+
 ### Commands the app defines but never sends
 
 `nexarm_qt.constants` names these commands, but no code in the app sends them. Their params are **unconfirmed** and their safety is `unknown`:
@@ -260,6 +276,7 @@ FF FF FF 10 08 00 00 C8 00 00 00 C8 00 00 00 00 00 E8 03 6D
 | 12 | `CMD_OLED_ICON` |
 | 22 | `CMD_BUTTON_EVENT` |
 | 42 | `CMD_SELF_LEARN_TRACK` |
+| 51 | `CMD_ARM_SERVO_SINGLE` |
 | 54 | `CMD_ARM_RESET` |
 | 55 | `CMD_READ_ALL_SERVOS` |
 | 66 | `CMD_GET_REAL_TCP_POSE` |
@@ -281,7 +298,7 @@ The firmware update commands, 90 to 94, are `persistent` by their names. Never s
 The app keeps one receive buffer for serial and Wi-Fi (`CommManager.rx_loop`, `CommManager.process_buffer`). Whenever bytes arrive, it does this:
 
 1. Add the bytes to the buffer.
-2. If the new bytes contain no `FF`, decode them as UTF-8 text and show them in the log.
+2. If the new bytes contain no `FF`, also show them as text. See [Text lines](#text-lines) for the filter. The bytes stay in the buffer either way.
 3. While the buffer holds at least 7 bytes, look at the front. If the first two bytes are not `FF FF`, drop one byte and look again.
 4. Read `length` from byte 3. If the buffer holds fewer than `length + 4` bytes, wait for more.
 5. Cut the frame off the front. Use byte 2 as the id, byte 4 as the command, and the bytes between them and the checksum as the data.
@@ -297,7 +314,7 @@ These come from id 255 or id 90. "Data" starts at byte 5. The app handles each c
 | 1 | `u8 u8 u8` ESP32 version, then optionally `u8 u8 u8` AT32 version | Shown as `major.minor.patch` |
 | 2 | `u16 millivolts` | The app divides by 1000 to show volts |
 | 6 and 11 | `i16 x_mm`, `i16 y_mm`, `i16 z_mm`, `i16 pitch` (0.1°), `i16 roll` (°), `i16 claw`, then 6 times `i16 servo_position` (counts) | 24 bytes or more. The pose and servo positions in one frame. |
-| 58 | `u8 servo_id`, `i16 offset` | If the value falls outside -2047 to 2047, the app reads the low 12 bits as sign and magnitude: bit 11 is the sign, bits 0 to 10 the size |
+| 58 | `u8 servo_id`, `i16 offset` | The app reads the offset as `i16` and keeps it if it is -2047 to 2047. Otherwise it reads the low 12 bits as sign and magnitude. Bit 11 is the sign and bits 0 to 10 are the size. Last it clamps the result to -2047 to 2047, which changes nothing because both paths already land in that range. A reply shorter than 3 bytes raises an error (`CommManager._decode_servo_offset`). |
 | 60 | `u8 servo_id`, `u8 p`, `u8 i`, `u8 d`, `u16 min_force` | A shorter reply carries only the servo id |
 | 64 | 9 times `f32`, same order as command 63 | 36 bytes |
 | 65 | 6 times: `i16 position` (counts), `i16 angle` (0.1°) | The app uses only the positions |
@@ -315,11 +332,18 @@ A reply to command 1 from the arm would look like `FF FF FF 08 01 e1 e2 e3 a1 a2
 
 ### Replies from a servo
 
-A servo answers a read with a normal Feetech status frame. The app accepts one from id 1 to 6 when byte 4 is `00` and the data is exactly 2 bytes. It reads those 2 bytes as the position, as an `i16`. If the value is negative, it adds 65536. Byte 4 is the servo's error byte, not a command. For example, servo 1 at 2048 would answer `FF FF 01 04 00 00 08 F2`. That example is inferred from the Feetech format and the parser. Nobody has captured one yet.
+A servo answers a read with a normal Feetech status frame. The app accepts one from id 1 to 6 when byte 4 is `00` and the data is exactly 2 bytes. It reads those 2 bytes as the position, as an `i16`. If the value is negative, it adds 65536. It keeps the position only if it is 0 to 4096 (`ServoTab.on_packet_received`). A negative `i16` is 32768 or more after the addition, so the app drops it. The parser accepts the full 0 to 4096, which is wider than every slider's safe range above. Byte 4 is the servo's error byte, not a command. For example, servo 1 at 2048 would answer `FF FF 01 04 00 00 08 F2`. That example is inferred from the Feetech format and the parser. Nobody has captured one yet.
 
 ### Text lines
 
-The firmware also prints plain text on the same port. The app shows a chunk of received bytes as text only when the chunk contains no `FF`. The camera calibration widget reads lines that contain `[校准]` ("calibration") to get the camera's pixel error (`ai_calibration_widget: AICalibrationWidget.process_line`). A library must expect text and frames mixed in one byte stream.
+The firmware also prints plain text on the same port. A chunk is whatever one read returned. The app treats a chunk as text only when it contains no `FF` (`CommManager.rx_loop`). Then it does this:
+
+1. Decode the chunk as UTF-8 with `errors='ignore'`, which drops invalid bytes without an error.
+2. Drop every character below 32, except CR and LF.
+3. Skip the chunk if it is empty after trimming whitespace, or if it holds only `Z`, space, CR, and LF. Why the app hides `Z` is **unconfirmed**.
+4. Otherwise show it in the log.
+
+The text bytes also go into the frame buffer. The frame parser then drops them one byte at a time, because they do not start with `FF FF`. A chunk that holds text and a frame together contains `FF`, so the app shows none of its text. The camera calibration widget reads lines that contain `[校准]` ("calibration") to get the camera's pixel error (`ai_calibration_widget: AICalibrationWidget.process_line`). A library must expect text and frames mixed in one byte stream.
 
 ### The position stream
 
@@ -342,7 +366,10 @@ These are all `read` commands. The app sends nothing that moves the arm until yo
 
 ## Things in the app to watch out for
 
-- A command 8 or 50 frame packs `time_ms` as `u16`, so 65535 ms is the most it can carry. The app's time box allows up to 1,000,000. A larger value makes `struct.pack` fail, and the app prints an error and sends nothing.
+- Commands 8 and 50 pack `time_ms` as `u16`, so 65535 ms is the most they can carry. Our library must reject a larger time before it builds the frame. The app does not check it.
+  - For command 8, the time box allows up to 1,000,000 (`CoordTab.setup_ui_manual`). A larger value makes `struct.pack` fail inside `CoordTab.send_coordinate_move`. That function catches the error, prints it, and sends nothing.
+  - For command 50, `CoordTab.adjust_coord` computes the time as `max(50, int(step / max(speed, 1) * 1000))`. The step box allows 1 to 100 mm and the speed box 1 to 1000 mm/s, so the time can reach 100,000. `adjust_coord` has no error handler. The error reaches the app's `sys.excepthook` (`main: excepthook`), which prints it and writes `crash_log.txt`. No frame goes out.
+  - Command 5 masks its time to 16 bits instead, so it wraps without an error. See [How command 5 gets its speeds](#how-command-5-gets-its-speeds).
 - The app turns floats into integers with `int()`, which drops the fraction. Pitch 12.37° goes out as 123 tenths, and roll 4.9 goes out as 4.
 - Servo IDs in the advanced servo page go up to 255. The app itself uses 254 to mean every servo (`ServoAdvancedTab.set_baud_all`), so a typed 254 likely reaches every servo.
 - Divider 16 and divider 32 both map to stepper code 7 (`PeripheralTab.send_stepper_div`). That may be a bug in the app.
@@ -374,6 +401,8 @@ The two direction lists do different jobs:
 - The product is the sign to use for a URDF joint angle, such as for the 3D view or a URDF-based simulator.
 
 The servo page shows a different angle. `servo_tab: ServoControlWidget.pos_to_angle` computes `(count - 2048) / 4096 * 360` for every servo. It uses neither direction list, and it centers every servo on 2048. So the servo page reads about -74.7° for servo 3 at 1198, where the 3D view draws joint 3 at 0°.
+
+The 3D view does not start at `SERVO_CENTER`. `Arm3DWidget.__init__` sets `_servo_home` to 2048, 2088, 1198, 1238, 2048, 2048 and draws that pose until the first pose frame arrives (`Arm3DWidget._on_coord_updated`). Servo 2 is 2088 there, 40 counts past its center of 2048. So the model starts with joint 2 at about -3.5°, which is 40 times 0.087890625 times the sign -1. The same numbers fill the servo labels under the 3D view. Whether 2088 is the real rest pose of servo 2 is **unconfirmed**.
 
 ## How the facts were checked
 
