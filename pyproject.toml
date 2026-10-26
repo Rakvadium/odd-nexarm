@@ -21,7 +21,15 @@ dev = [
 line-length = 120
 
 [tool.ruff.lint]
-extend-select = ["I", "B", "UP"]
+extend-select = ["I", "B", "UP", "TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"odd_nexarm.protocol.frame".msg = "Import from odd_nexarm.protocol instead."
+"odd_nexarm.protocol.commands".msg = "Import from odd_nexarm.protocol instead."
+"odd_nexarm.protocol.replies".msg = "Import from odd_nexarm.protocol instead."
+
+[tool.ruff.lint.per-file-ignores]
+"src/odd_nexarm/protocol/*" = ["TID251"]
 
 [tool.pyright]
 include = ["src", "tests"]
