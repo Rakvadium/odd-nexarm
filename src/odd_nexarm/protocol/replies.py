@@ -203,6 +203,22 @@ class ReplyReader:
     same items in the same order. Between calls it keeps at most one partial frame and one partial text line, so its
     memory stays bounded.
 
+    A window is the `length + 4` bytes that start at a header. Before it reads a window, the reader looks inside it
+    for a good frame from a device the arm has, at address 1 to 6, 5A, or FF. If it finds one, the bytes before that
+    frame are dropped, with no `ChecksumMismatch`. So a stray `FF`, or a frame cut short, never holds back a good frame
+    that follows it, even when no more bytes come. A frame from any other address does not count. Every arm reply
+    has a second header one byte in, made of its second `FF` and its address `FF`, and that must not split it.
+
+    Some bytes read two ways, and nothing in them says which is right. The reader picks one by rule.
+
+    - A window and a frame inside it both pass their checksums. `FF FF FF 04 02 DD 1C 01` is a battery reply of
+      7389 mV. It is also a stray `FF`, an error status from servo 4, and a stray `01`. The reader takes the frame
+      inside, here the servo error. It cannot wait to see whether the window is good, because the frame inside may be
+      the last bytes the arm sends. Deciding the same way when the whole window has arrived keeps the result
+      independent of the split.
+    - A window passes its checksum, and a frame starts inside it but ends after it. The reader takes the window,
+      because taking the later frame would mean holding a good window until more bytes come.
+
     Bytes outside frames become `TextLine` items, filtered the way the app filters its log (see "Text lines" in
     docs/protocol.md). Two choices differ from the app.
 
@@ -241,15 +257,19 @@ class ReplyReader:
             if not 2 <= length <= MAX_LENGTH:
                 pending = pending[1:]
                 continue
-            if len(pending) < length + 4:
+            window = pending[: length + 4]
+            inner = _good_frame_inside(window)
+            if inner is not None:
+                pending = pending[inner:]
+                continue
+            if len(window) < length + 4:
                 break
-            raw = pending[: length + 4]
-            if raw[-1] != checksum(raw[2:-1]):
+            if not _is_good(window):
                 # Drop one byte, not the whole frame, so a false header inside text cannot swallow a real frame.
-                out.append(ChecksumMismatch(raw))
+                out.append(ChecksumMismatch(window))
                 pending = pending[1:]
                 continue
-            out.append(classify(Frame(address=raw[2], code=raw[4], data=raw[5:-1])))
+            out.append(classify(Frame(address=window[2], code=window[4], data=window[5:-1])))
             pending = pending[length + 4 :]
         self._pending = pending
         self._text = text
@@ -275,6 +295,26 @@ def classify(frame: Frame) -> Reply | Frame | MalformedReply:
         return parser.parse(frame)
     except ValueError as error:
         return MalformedReply(frame=frame, reason=str(error))
+
+
+def _is_good(raw: bytes) -> bool:
+    """True if `raw` is exactly one frame, with a length the reader accepts and a good checksum."""
+    if len(raw) < 6 or raw[:2] != HEADER or raw[3] > MAX_LENGTH or raw[3] != len(raw) - 4:
+        return False
+    return raw[-1] == checksum(raw[2:-1])
+
+
+def _good_frame_inside(window: bytes) -> int | None:
+    """Where the first good frame from a known device starts inside `window`, after its first byte, or None.
+
+    The frame must end inside `window`, so a window that has not fully arrived is searched only as far as it goes.
+    """
+    for start in range(1, len(window) - 5):
+        if window[start : start + 2] != HEADER or Device.at(window[start + 2]) is None:
+            continue
+        if _is_good(window[start : start + window[start + 3] + 4]):
+            return start
+    return None
 
 
 def _cut_lines(text: bytes, out: list[Inbound]) -> bytes:

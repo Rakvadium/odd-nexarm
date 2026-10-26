@@ -295,6 +295,54 @@ def test_false_long_length_does_not_hold_a_later_frame() -> None:
     assert ReplyReader().feed(b"\xff\xff\xff\xff" + SERVO_1_AT_2048) == [ServoPosition(servo=1, position=2048)]
 
 
+SERVO_6_AT_2048 = bytes.fromhex("FF FF 06 04 00 00 08 ED")
+
+
+def test_stray_ff_does_not_hold_back_a_servo_6_status() -> None:
+    assert ReplyReader().feed(b"\xff" + SERVO_6_AT_2048) == [ServoPosition(servo=6, position=2048)]
+
+
+def test_frame_cut_short_does_not_hold_back_the_next_frame() -> None:
+    start_of_a_pose = bytes.fromhex("FF FF FF 1A 0B C8 00")
+    assert ReplyReader().feed(start_of_a_pose + SERVO_1_AT_2048) == [ServoPosition(servo=1, position=2048)]
+
+
+def test_reply_waits_for_its_tail_when_no_good_frame_is_inside() -> None:
+    reader = ReplyReader()
+    assert reader.feed(BATTERY_7400[:-1]) == []
+    assert reader.feed(BATTERY_7400[-1:]) == [Battery(millivolts=7400)]
+
+
+def test_good_frame_inside_from_an_unknown_address_does_not_split_a_reply() -> None:
+    pose = bytes.fromhex("FF FF FF 1A 0B C8 00 00 00 C8 00 7D 00 FB FF D3 00 00 08 00 08 00 08 00 08 00 08 00 08 D1")
+    assert ReplyReader().feed(pose) == [
+        Pose(x=200, y=0, z=200, pitch=12.5, roll=-5, claw=211, positions=(2048, 2048, 2048, 2048, 2048, 2048))
+    ]
+
+
+BATTERY_7389 = bytes.fromhex("FF FF FF 04 02 DD 1C 01")
+"""Also reads as a stray FF, then an error status from servo 4 with no data, then a stray 01."""
+
+
+@pytest.mark.parametrize(
+    ("stream", "inner"),
+    [
+        (BATTERY_7389, ServoError(servo=4, error=0xDD, data=b"")),
+        (b"\xff" + SERVO_6_AT_2048 + b"\x01", ServoPosition(servo=6, position=2048)),
+    ],
+)
+def test_frame_inside_a_window_that_also_passes_wins_for_every_split(stream: bytes, inner: Reply) -> None:
+    assert ReplyReader().feed(stream) == [inner]
+    for cut in range(1, len(stream)):
+        reader = ReplyReader()
+        assert reader.feed(stream[:cut]) + reader.feed(stream[cut:]) == [inner], cut
+
+
+def test_good_window_wins_over_a_frame_that_ends_after_it() -> None:
+    servo_4_at_2288 = bytes.fromhex("FF FF 04 04 00 F0 08 FF")
+    assert ReplyReader().feed(b"\xff" + servo_4_at_2288) == [Frame(address=0xFF, code=4, data=b"\x00\xf0")]
+
+
 def test_reply_whose_data_does_not_fit_is_malformed() -> None:
     assert ReplyReader().feed(BATTERY_TOO_LONG + SERVO_1_AT_4096) == [
         MalformedReply(frame=Frame(address=0xFF, code=2, data=b"\xe8\x1c\x00"), reason="expected 2 data bytes, got 3"),
