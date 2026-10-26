@@ -1,0 +1,101 @@
+"""`FakeArm`, driven with `encode` and read back with `ReplyReader`, the way later layers will use it."""
+
+import pytest
+
+from odd_nexarm.fake_arm import FakeArm
+from odd_nexarm.protocol import (
+    Battery,
+    Command,
+    Inbound,
+    JointPositions,
+    MoveServo,
+    MoveTo,
+    Pose,
+    ReadBattery,
+    ReadFirmwareVersion,
+    ReadJointPositions,
+    ReadPose,
+    ReadServoPosition,
+    ReplyReader,
+    SetServoTorque,
+    SetTorque,
+    TextLine,
+    encode,
+)
+
+
+def send(arm: FakeArm, *commands: Command) -> list[Inbound]:
+    for command in commands:
+        arm.write(encode(command))
+    return ReplyReader().feed(arm.read())
+
+
+def test_servo_move_shows_in_joint_positions_and_a_pose_move_does_not() -> None:
+    arm = FakeArm()
+    move_to = MoveTo(pitch=0, x=150, y=0, z=150, roll=0, claw=0, time_ms=1000)
+    move_servo = MoveServo(servo=2, acceleration=100, position=3000, speed=2000)
+    assert send(arm, move_to, move_servo, ReadJointPositions()) == [
+        JointPositions(positions=(2048, 3000, 2048, 2048, 2048, 2048), angles=(0.0, 83.7, 0.0, 0.0, 0.0, 0.0))
+    ]
+    assert arm.received == [move_to, move_servo, ReadJointPositions()]
+
+
+def test_torque_off_is_applied_and_recorded() -> None:
+    arm = FakeArm()
+    assert send(arm, SetTorque(on=False), SetServoTorque(servo=3, on=True)) == []
+    assert arm.torque == [False, False, True, False, False, False]
+    assert arm.received == [SetTorque(on=False), SetServoTorque(servo=3, on=True)]
+
+
+def test_boot_text_arrives_as_text_lines_before_a_reply() -> None:
+    arm = FakeArm()
+    arm.emit(b"rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\nready\n")
+    assert send(arm, ReadBattery()) == [
+        TextLine("rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)"),
+        TextLine("ready"),
+        Battery(millivolts=7400),
+    ]
+
+
+def test_reply_in_small_chunks_after_a_stray_byte_still_parses() -> None:
+    arm = FakeArm(chunk_size=3)
+    arm.emit(b"\xff")
+    arm.write(encode(ReadPose()))
+    reader = ReplyReader()
+    chunks: list[bytes] = []
+    items: list[Inbound] = []
+    while chunk := arm.read():
+        chunks.append(chunk)
+        items += reader.feed(chunk)
+    assert [len(chunk) for chunk in chunks] == [3] * 10 + [1]
+    assert items == [Pose(x=200, y=0, z=200, pitch=0.0, roll=0, claw=0, positions=(2048, 2048, 2048, 2048, 2048, 2048))]
+
+
+@pytest.mark.parametrize(
+    ("command", "reply"),
+    [
+        # "Replies from a servo" in docs/protocol.md gives these bytes for servo 1 at 2048.
+        (ReadServoPosition(servo=1), "FF FF 01 04 00 00 08 F2"),
+        # The command 1 reply shape from docs/protocol.md, ESP32 1.2.3 and AT32 4.5.6.
+        (ReadFirmwareVersion(), "FF FF FF 08 01 01 02 03 04 05 06 E2"),
+    ],
+)
+def test_reply_bytes_match_the_layout_in_the_docs(command: Command, reply: str) -> None:
+    arm = FakeArm()
+    arm.write(encode(command))
+    assert arm.read() == bytes.fromhex(reply)
+
+
+def test_frame_split_across_writes_and_two_frames_in_one_write() -> None:
+    arm = FakeArm()
+    torque_off, battery = encode(SetTorque(on=False)), encode(ReadBattery())
+    arm.write(torque_off[:4])
+    assert arm.received == []
+    arm.write(torque_off[4:] + battery)
+    assert arm.received == [SetTorque(on=False), ReadBattery()]
+
+
+def test_with_block_closes_the_arm() -> None:
+    with FakeArm() as arm:
+        assert arm.closed is False
+    assert arm.closed is True
