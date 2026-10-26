@@ -184,7 +184,7 @@ Sources in this table are in `nexarm_qt.ui` unless they say otherwise.
 | 23 | `CMD_ACTION_GROUP_ERASE` | `u8 group` | Erase a stored action group | `persistent` | `servo_tab: ServoTab.setup_ui` (`btn_erase`) |
 | 30 | `CMD_SET_ESPNOW_CHANNEL` | `u8 channel` (0 to 14) | Set the ESP-NOW radio channel | `unknown` | `peripheral_tab: PeripheralTab.send_channel` |
 | 31 | `CMD_SET_GLOBAL_ACC` | `u8 acceleration` (0 to 254) | Set the ESP-NOW sync acceleration | `unknown` | `peripheral_tab: PeripheralTab.send_sync_acc` |
-| 33 | `CMD_ESPNOW_SYNC_CTRL` | `u8 enable` | Two button pairs send these same bytes: "Enable ESP-NOW" and "Disable (WiFi Mode)", and "Sync on" and "Sync off". With sync on, the arm may follow another arm. | `unknown` | `peripheral_tab: PeripheralTab` (`btn_esp_on`, `btn_esp_off`, `btn_sync_on`, `btn_sync_off`) |
+| 33 | `CMD_ESPNOW_SYNC_CTRL` | `u8 enable` (1 on, 0 off) | Four buttons send this command. "Enable ESP-NOW" and "Sync on" send `1`, so both send `FF FF FF 03 21 01 DB`. "Disable (WiFi Mode)" and "Sync off" send `0`, so both send `FF FF FF 03 21 00 DC`. The app calls the command `CMD_ESPNOW_ENABLE` for the first pair and `CMD_ESPNOW_SYNC` for the second, but `nexarm_qt.constants` sets both names to 33. With sync on, the arm may follow another arm. | `unknown` | `peripheral_tab: PeripheralTab.setup_ui` lambdas for `btn_esp_on`, `btn_esp_off`, `btn_sync_on`, `btn_sync_off` |
 | 34 | `CMD_MECANUM_CONTROL` | `i8 vx`, `i8 vy`, `i8 turn` (each -100 to 100) | Drive a mecanum chassis | `motion` | `peripheral_tab: PeripheralTab._send_mec_combined` |
 | 35 | `CMD_TANK_CONTROL` | `i8 speed`, `i8 turn` | Drive a tank chassis | `motion` | `peripheral_tab: PeripheralTab._on_tank_pressed` |
 | 36 | `CMD_SET_PEER_MAC` | 6 times `u8`, the MAC address | Pair with one ESP-NOW peer | `unknown` | `peripheral_tab: PeripheralTab.send_mac_pair` |
@@ -216,7 +216,7 @@ Sources in this table are in `nexarm_qt.ui` unless they say otherwise.
 | 74 | `CMD_SERVO_WRITE_BAUD` | `u8 servo_id` (254 means every servo), `u8 code`: 0 1M, 1 500K, 2 250K, 4 115200, 5 76800, 6 57600, 7 38400 | Change a servo's bus baud rate | `persistent` | `servo_advanced_tab: ServoAdvancedTab.set_baud`, `set_baud_all`, `recover_baud_all_1m` |
 | 75 | `CMD_SERVO_READ_MAX_TORQUE` | `u8 servo_id` | Ask for a servo's torque limit | `read` | `servo_advanced_tab: ServoAdvancedTab.read_max_torque` |
 | 76 | `CMD_SERVO_WRITE_MAX_TORQUE` | `u8 servo_id`, `u16 torque` (0 to 1000) | Set a servo's torque limit | `persistent` | `servo_advanced_tab: ServoAdvancedTab.set_max_torque` |
-| 79 | `CMD_SET_COORD_LIMITS` | 12 times `i16`: x min, x max, y min, y max, z min, z max (mm), pitch min, pitch max (0.1°), roll min, roll max, claw min, claw max | Set the allowed workspace. App defaults are 50, 450, -350, 350, 0, 500, -90°, 90°, -90, 90, -90, 90. | `persistent` | `system_tab: SystemTab.set_coord_limits` |
+| 79 | `CMD_SET_COORD_LIMITS` | 12 times `i16`: x min, x max, y min, y max, z min, z max (mm), pitch min, pitch max (0.1°), roll min, roll max, claw min, claw max | Set the allowed workspace. The app's default frame carries 50, 450, -350, 350, 0, 500, -900, 900, -90, 90, -90, 90. The pitch boxes show -90 and 90 degrees, and the app multiplies them by 10 before it packs the frame. | `persistent` | `system_tab: SystemTab.set_coord_limits`, `SystemTab._build_coord_limits` |
 | 80 | `CMD_GET_COORD_LIMITS` | none | Ask for the workspace limits | `read` | `system_tab: SystemTab.read_coord_limits` |
 | 81 | `CMD_GESTURE_TRACK` | `u8 enable` | Start or stop hand gesture control | `motion` | `ai_tab: AITab.init_tracking_ui` |
 | 83 | `CMD_SET_PS3_MAC` | 6 times `u8`, the MAC address | Set the paired PS3 controller | `persistent` (factory reset clears it) | `peripheral_tab: PeripheralTab.send_ps3_mac` |
@@ -305,7 +305,7 @@ These come from id 255 or id 90. "Data" starts at byte 5. The app handles each c
 | 73 | `u8 servo_id`, `u8 baud_code` | Codes as in command 74 |
 | 75 | `u8 servo_id`, `u16 torque` | |
 | 77 | `u8 servo_id`, `u8`, `u8` | The app passes on the three bytes as they are. The meaning of the last two is **unconfirmed**. |
-| 80 | 12 times `i16`, same order as command 79 | Pitch values are in 0.1° |
+| 80 | 12 times `i16`, same order as command 79 | Pitch values are in 0.1°. The app divides them by 10 with `//`, which rounds down, so -905 shows as -91 (`SystemTab.update_coord_limits`). |
 | 86 | `u8 type`, `f32 wheel_diameter`, `f32 wheel_base`, `f32 track_width`, 4 unused bytes, `u8 max_speed` | 18 bytes |
 | 87 | 13 times: `u8 access_point_count`, `i8 rssi` | One pair per Wi-Fi channel, 1 to 13 |
 | 127 | `u8 editing`, `u8 recording`, `u8 playing`, `u16 frame_count` | |
@@ -346,7 +346,34 @@ These are all `read` commands. The app sends nothing that moves the arm until yo
 - The app turns floats into integers with `int()`, which drops the fraction. Pitch 12.37° goes out as 123 tenths, and roll 4.9 goes out as 4.
 - Servo IDs in the advanced servo page go up to 255. The app itself uses 254 to mean every servo (`ServoAdvancedTab.set_baud_all`), so a typed 254 likely reaches every servo.
 - Divider 16 and divider 32 both map to stepper code 7 (`PeripheralTab.send_stepper_div`). That may be a bug in the app.
-- The 3D view converts servo counts to joint angles with centers 2048, 2048, 1198, 1238, 2048, 2048 and directions 1, 1, -1, -1, -1, -1 (`arm_3d_widget: Arm3DWidget._servo_to_angles`). So 2048 on servos 3 and 4 is not their straight position. Its docstring calls this the "firmware formula".
+- 2048 is not the zero angle of servos 3 and 4. Their centers are 1198 and 1238. See the next section.
+
+## How counts become joint angles
+
+The 3D view turns servo counts into joint angles in `arm_3d_widget: Arm3DWidget._servo_to_angles`. Its docstring calls this the "firmware formula". For each servo it computes:
+
+```python
+deg = (count - SERVO_CENTER[i]) * 0.087890625 * SERVO_DIR[i]
+deg *= URDF_DIR[i]
+joint_angles[i] = math.radians(deg)
+```
+
+0.087890625 is 360 / 4096, the degrees in one count. The class constants are:
+
+| Servo | 1 | 2 | 3 | 4 | 5 | 6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `SERVO_CENTER` | 2048 | 2048 | 1198 | 1238 | 2048 | 2048 |
+| `SERVO_DIR` | 1 | 1 | -1 | -1 | -1 | -1 |
+| `URDF_DIR` | 1 | -1 | 1 | -1 | 1 | 1 |
+| `SERVO_DIR * URDF_DIR` | 1 | -1 | -1 | 1 | -1 | -1 |
+
+The two direction lists do different jobs:
+
+- `SERVO_DIR` turns a count into a joint angle in the firmware's sign convention. That this is the firmware's convention is inferred from the docstring.
+- `URDF_DIR` then flips joints 2 and 4 into the sign convention of the arm's URDF model, which the 3D view draws.
+- The product is the sign to use for a URDF joint angle, such as for the 3D view or a URDF-based simulator.
+
+The servo page shows a different angle. `servo_tab: ServoControlWidget.pos_to_angle` computes `(count - 2048) / 4096 * 360` for every servo. It uses neither direction list, and it centers every servo on 2048. So the servo page reads about -74.7° for servo 3 at 1198, where the 3D view draws joint 3 at 0°.
 
 ## How the facts were checked
 
