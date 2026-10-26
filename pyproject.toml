@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "A controller for the Hiwonder NexArm robot arm."
 readme = "README.md"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "pyserial>=3.5",
+]
 
 [build-system]
 requires = ["uv_build>=0.11,<0.14"]
@@ -15,6 +17,7 @@ dev = [
     "pyright[nodejs]>=1.1.414",
     "pytest>=9.1.1",
     "ruff>=0.17.2",
+    "types-pyserial>=3.5.0.20260712",
 ]
 
 [tool.ruff]
@@ -27,9 +30,11 @@ extend-select = ["I", "B", "UP", "TID251"]
 "odd_nexarm.protocol.frame".msg = "Import from odd_nexarm.protocol instead."
 "odd_nexarm.protocol.commands".msg = "Import from odd_nexarm.protocol instead."
 "odd_nexarm.protocol.replies".msg = "Import from odd_nexarm.protocol instead."
+"serial".msg = "Only odd_nexarm.transport opens ports. Use SerialTransport, or FakeArm in tests."
 
 [tool.ruff.lint.per-file-ignores]
 "src/odd_nexarm/protocol/*" = ["TID251"]
+"src/odd_nexarm/transport.py" = ["TID251"]
 
 [tool.pyright]
 include = ["src", "tests"]
