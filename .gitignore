@@ -7,3 +7,9 @@ nexarm-reference/
 
 # The extractor writes NexArm.exe_extracted/ in its output folder, outside the repo.
 *_extracted/
+
+# Python tooling.
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
