@@ -113,7 +113,9 @@ Milliseconds = U16
 def fixed[T](value: T, *, init: Literal[False] = False) -> T:
     """A param the caller never sets, such as the register a servo write starts at.
 
-    It still goes on the wire in its place. `decode_command` takes a frame only if it carries this exact value.
+    It still goes on the wire in its place. `encode` sends this value, never what the object holds, so changing the
+    object with `object.__setattr__` cannot change the bytes. `decode_command` takes a frame only if it carries this
+    exact value.
     """
     return field(default=value, init=init, repr=False)
 
@@ -124,8 +126,8 @@ class _Param:
 
     name: str
     wire: Wire
-    settable: bool
-    """False for a `fixed()` param, which the constructor does not take."""
+    fixed_value: Any
+    """The value of a `fixed()` param, which the constructor does not take. None for a param the caller sets."""
     is_address: bool
     """True for the `servo` field of a servo bus command. It is the frame's address, not a param."""
 
@@ -176,7 +178,7 @@ class Command(ABC):
             if not wires:
                 raise TypeError(f"{cls.__name__}.{each.name} needs a type that carries a Wire, such as U8")
             is_address = device is Device.SERVO and each.name == "servo"
-            params.append(_Param(each.name, wires[0], each.init, is_address))
+            params.append(_Param(each.name, wires[0], None if each.init else each.default, is_address))
         if device is Device.SERVO and not any(param.is_address for param in params):
             raise TypeError(f"{cls.__name__} goes to a servo, so it needs a servo field")
         for other in _REGISTRY.get((device, code), []):
@@ -382,7 +384,8 @@ def encode(command: Command) -> bytes:
     fmt = "<"
     values: list[int] = []
     for param in _PARAMS[type(command)]:
-        number = param.wire.to_wire(getattr(command, param.name))
+        value = getattr(command, param.name) if param.fixed_value is None else param.fixed_value
+        number = param.wire.to_wire(value)
         if param.is_address:
             address = number
         else:
@@ -411,7 +414,7 @@ def decode_command(raw: bytes) -> Command | Frame:
         kwargs = {
             param.name: frame.address if param.is_address else param.wire.from_wire(numbers[param.name])
             for param in params
-            if param.settable
+            if param.fixed_value is None
         }
         try:
             command = cls(**kwargs)

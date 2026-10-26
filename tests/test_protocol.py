@@ -169,6 +169,13 @@ def test_pitch_round_trips_in_tenths() -> None:
     assert decode_command(raw) == MoveBy(dx=0, dy=0, dz=0, dpitch=-4.5, droll=0, dclaw=0, time_ms=50)
 
 
+def test_fixed_params_go_out_as_declared_even_if_the_object_is_changed() -> None:
+    move = MoveServo(servo=1, acceleration=100, position=2048, speed=2000)
+    object.__setattr__(move, "register", 40)
+    object.__setattr__(move, "goal_time", 500)
+    assert encode(move) == bytes.fromhex("FF FF 01 0A 03 29 64 00 08 00 00 D0 07 85")
+
+
 def test_unknown_frame_decodes_to_a_bare_frame() -> None:
     assert decode_command(bytes.fromhex("FF FF FF 02 36 C8")) == Frame(address=0xFF, code=54)
 
