@@ -220,9 +220,30 @@ def test_pitch_goes_out_in_tenths_rounded() -> None:
     assert raw == bytes.fromhex("FF FF FF 10 08 7C 00 00 00 00 00 00 00 00 00 00 00 00 00 6C")
 
 
-def test_pitch_round_trips_in_tenths() -> None:
-    raw = encode(MoveBy(dx=0, dy=0, dz=0, dpitch=-4.5, droll=0, dclaw=0, time_ms=50))
-    assert decode_command(raw) == MoveBy(dx=0, dy=0, dz=0, dpitch=-4.5, droll=0, dclaw=0, time_ms=50)
+@pytest.mark.parametrize(
+    ("command", "raw"),
+    [
+        (
+            MoveTo(pitch=45.5, x=150, y=-20, z=100, roll=10, claw=0, time_ms=800),
+            "FF FF FF 10 08 C7 01 96 00 EC FF 64 00 0A 00 00 00 20 03 0E",
+        ),
+        (
+            MoveTo(pitch=-45.5, x=150, y=-20, z=100, roll=10, claw=0, time_ms=800),
+            "FF FF FF 10 08 39 FE 96 00 EC FF 64 00 0A 00 00 00 20 03 9F",
+        ),
+        (
+            MoveBy(dx=5, dy=0, dz=-5, dpitch=12.3, droll=0, dclaw=0, time_ms=50),
+            "FF FF FF 10 32 05 00 00 00 FB FF 7B 00 00 00 00 00 32 00 12",
+        ),
+        (
+            MoveBy(dx=5, dy=0, dz=-5, dpitch=-4.5, droll=0, dclaw=0, time_ms=50),
+            "FF FF FF 10 32 05 00 00 00 FB FF D3 FF 00 00 00 00 32 00 BB",
+        ),
+    ],
+)
+def test_pitch_goes_out_in_tenths_in_its_place(command: Command, raw: str) -> None:
+    assert encode(command) == bytes.fromhex(raw)
+    assert decode_command(bytes.fromhex(raw)) == command
 
 
 def test_fixed_params_go_out_as_declared_even_if_the_object_is_changed() -> None:
