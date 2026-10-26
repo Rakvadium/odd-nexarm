@@ -1,2 +1,9 @@
 # Hiwonder's official controller. Kept locally as a reference, never committed.
 NexArm.exe
+
+# Extracted or decompiled Hiwonder files. Extract outside the repo. These guard against a slip.
+.reference/
+nexarm-reference/
+
+# The extractor writes NexArm.exe_extracted/ in its output folder, outside the repo.
+*_extracted/
