@@ -512,7 +512,7 @@
       },
       "safety": "read",
       "source": "nexarm_qt.ui.system_tab: SystemTab.set_buzzer, SystemTab.setup_ui_manual",
-      "note": "No motion and no stored change, so the class is read. It does sound the buzzer."
+      "note": "No motion and no stored change, so the class is read. It does sound the buzzer, so a library must not send it as a routine read or poll."
     },
     {
       "name": "factory_reset",
