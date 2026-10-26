@@ -30,8 +30,8 @@ from odd_nexarm.protocol import (
     MoveServo,
     MoveTo,
     Pose,
-    QueryActionEdit,
-    QuerySyncTeach,
+    Query,
+    ReadActionEdit,
     ReadBattery,
     ReadChassis,
     ReadCoordinateLimits,
@@ -41,6 +41,7 @@ from odd_nexarm.protocol import (
     ReadPose,
     ReadServoOffset,
     ReadServoPosition,
+    ReadSyncTeach,
     Reply,
     ReplyReader,
     Safety,
@@ -89,8 +90,8 @@ EXPECTED: dict[str, Command] = {
     "read_kinematics_params": ReadKinematics(),
     "read_chassis_config": ReadChassis(),
     "scan_wifi_channels": ScanWifiChannels(),
-    "action_edit_query": QueryActionEdit(),
-    "sync_teach_query": QuerySyncTeach(),
+    "action_edit_query": ReadActionEdit(),
+    "sync_teach_query": ReadSyncTeach(),
     **{f"read_servo_offset_id{servo}": ReadServoOffset(servo=servo) for servo in range(1, 7)},
     "torque_all_on": SetTorque(on=True),
     "torque_all_off": SetTorque(on=False),
@@ -314,6 +315,12 @@ def test_every_message_class_is_exported() -> None:
     names = {cls.__name__ for cls in library_classes(Command) | library_classes(Reply)}
     assert {"MoveServo", "ReadServoPosition", "ServoError", "JointPositions"} <= names
     assert names - set(protocol.__all__) == set()
+
+
+def test_only_a_typed_query_has_query_in_its_name() -> None:
+    commands = library_classes(Command)
+    assert Query in commands
+    assert {cls.__name__ for cls in commands if "Query" in cls.__name__ and not issubclass(cls, Query)} == set()
 
 
 def test_safety_classes_match_docs() -> None:

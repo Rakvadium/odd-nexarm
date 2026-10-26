@@ -329,7 +329,7 @@ class WriteServoBaud(Command, code=74, safety=Safety.PERSISTENT):
 
 
 class ReadCoordinateLimits(Command, code=80, safety=Safety.READ):
-    pass
+    """No reply type yet, so this is not a Query. The reply arrives as a bare Frame."""
 
 
 class FactoryReset(Command, code=84, safety=Safety.PERSISTENT):
@@ -337,19 +337,19 @@ class FactoryReset(Command, code=84, safety=Safety.PERSISTENT):
 
 
 class ReadChassis(Command, code=86, safety=Safety.READ):
-    pass
+    """No reply type yet, so this is not a Query. The reply arrives as a bare Frame."""
 
 
 class ScanWifiChannels(Command, code=87, safety=Safety.READ):
-    pass
+    """No reply type yet, so this is not a Query. The reply arrives as a bare Frame."""
 
 
-class QueryActionEdit(Command, code=127, safety=Safety.READ):
-    pass
+class ReadActionEdit(Command, code=127, safety=Safety.READ):
+    """No reply type yet, so this is not a Query. The reply arrives as a bare Frame."""
 
 
-class QuerySyncTeach(Command, code=135, safety=Safety.READ):
-    pass
+class ReadSyncTeach(Command, code=135, safety=Safety.READ):
+    """No reply type yet, so this is not a Query. The reply arrives as a bare Frame."""
 
 
 # Servo bus frames, address 1 to 6. The code is a Feetech instruction.
