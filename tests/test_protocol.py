@@ -7,6 +7,7 @@ Reply bytes here are written by hand from docs/protocol.md, never built by the l
 
 import inspect
 import json
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict
@@ -104,12 +105,13 @@ EXPECTED: dict[str, Command] = {
 
 
 def library_classes[T](base: type[T]) -> set[type[T]]:
-    """Every subclass of `base` defined inside odd_nexarm.protocol, at any depth."""
+    """Every subclass of `base` that a module inside odd_nexarm.protocol defines by name, at any depth."""
     found: set[type[T]] = set()
     unvisited = [base]
     while unvisited:
         for sub in unvisited.pop().__subclasses__():
-            if sub.__module__.startswith("odd_nexarm.protocol"):
+            in_library = sub.__module__.startswith("odd_nexarm.protocol")
+            if in_library and getattr(sys.modules[sub.__module__], sub.__name__, None) is sub:
                 found.add(sub)
                 unvisited.append(sub)
     return found
@@ -200,6 +202,28 @@ def test_command_field_without_a_wire_is_refused() -> None:
 
         class Untyped(Command, code=99, safety=Safety.MOTION):  # pyright: ignore[reportUnusedClass]
             speed: int
+
+
+def test_command_class_cannot_relabel_a_code_with_another_safety_class() -> None:
+    with pytest.raises(
+        TypeError, match="Relabeled says read, but FactoryReset sends the same code and says persistent"
+    ):
+
+        class Relabeled(Command, code=84, safety=Safety.READ):  # pyright: ignore[reportUnusedClass]
+            pass
+
+    assert decode_command(bytes.fromhex("FF FF FF 02 54 AA")) == FactoryReset()
+
+
+def test_command_class_outside_the_protocol_package_is_refused() -> None:
+    with pytest.raises(
+        TypeError, match="Extra is not in odd_nexarm/protocol/commands.py, the only file that defines commands"
+    ):
+
+        class Extra(Command, code=99, safety=Safety.READ):  # pyright: ignore[reportUnusedClass]
+            __module__ = "odd_nexarm.protocol.commands"
+
+    assert decode_command(bytes.fromhex("FF FF FF 02 63 9B")) == Frame(address=0xFF, code=99)
 
 
 def test_every_message_class_is_exported() -> None:

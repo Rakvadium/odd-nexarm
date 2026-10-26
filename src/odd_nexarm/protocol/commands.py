@@ -132,6 +132,8 @@ class _Param:
 
 _REGISTRY: dict[tuple[Device, int], list[type[Command]]] = {}
 _PARAMS: dict[type[Command], tuple[_Param, ...]] = {}
+_sealed = False
+"""Set True at the end of this file. After that, no class can register as a command."""
 
 
 @dataclass_transform(frozen_default=True, kw_only_default=True, field_specifiers=(fixed,))
@@ -141,6 +143,10 @@ class Command(ABC):
     The class line must give `code` and `safety`. Pyright flags a class line that gives only one of them, and a
     class without both raises TypeError when it is defined, so no command can go unregistered. Only the abstract
     bases in this file, such as `Query`, leave both out.
+
+    Every command is defined in this file. Once the file has run, defining another command class anywhere raises
+    TypeError, so a caller cannot add a command or give an existing code a second safety class. Two classes in this
+    file that send the same device and code must also have the same safety class.
 
     A `device=Device.SERVO` command must have a `servo: ServoId` field. That field is the frame's address, not a
     param. Every other field is a param, in the order the class declares it, and its type must carry a `Wire`.
@@ -173,6 +179,15 @@ class Command(ABC):
             params.append(_Param(each.name, wires[0], each.init, is_address))
         if device is Device.SERVO and not any(param.is_address for param in params):
             raise TypeError(f"{cls.__name__} goes to a servo, so it needs a servo field")
+        for other in _REGISTRY.get((device, code), []):
+            if other.safety is not safety:
+                raise TypeError(
+                    f"{cls.__name__} says {safety}, but {other.__name__} sends the same code and says {other.safety}"
+                )
+        if _sealed:
+            raise TypeError(
+                f"{cls.__name__} is not in odd_nexarm/protocol/commands.py, the only file that defines commands"
+            )
         cls.code = code
         cls.safety = safety
         cls.device = device
@@ -356,6 +371,9 @@ class ReadServoPosition(Query[ServoPosition | ServoError], code=READ, safety=Saf
 
     def answered_by(self, item: Inbound) -> ServoPosition | ServoError | None:
         return item if isinstance(item, ServoPosition | ServoError) and item.servo == self.servo else None
+
+
+_sealed = True
 
 
 def encode(command: Command) -> bytes:
