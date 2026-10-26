@@ -1,0 +1,547 @@
+{
+  "description": "Frames rebuilt from NexArm Controller V1.0.1 (NexArm.exe SHA256 e50b03e7fccaa2badb34240669254d89ef1cf1b60206ed975474dada3f98a36c). See docs/protocol.md.",
+  "frames": [
+    {
+      "name": "servo_all_home_id1",
+      "hex": "FF FF 01 0A 03 29 64 00 08 00 00 D0 07 85",
+      "shape": "servo_bus",
+      "command": {
+        "id": 3,
+        "name": "SERVO_CMD_WRITE"
+      },
+      "fields": {
+        "servo_id": 1,
+        "start_register": 41,
+        "acceleration": 100,
+        "goal_position_counts": 2048,
+        "goal_time": 0,
+        "goal_speed": 2000
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab.servo_home, ServoTab.send_servo_cmd"
+    },
+    {
+      "name": "servo_all_home_id2",
+      "hex": "FF FF 02 0A 03 29 64 00 08 00 00 D0 07 84",
+      "shape": "servo_bus",
+      "command": {
+        "id": 3,
+        "name": "SERVO_CMD_WRITE"
+      },
+      "fields": {
+        "servo_id": 2,
+        "start_register": 41,
+        "acceleration": 100,
+        "goal_position_counts": 2048,
+        "goal_time": 0,
+        "goal_speed": 2000
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab.servo_home, ServoTab.send_servo_cmd"
+    },
+    {
+      "name": "servo_all_home_id3",
+      "hex": "FF FF 03 0A 03 29 64 00 08 00 00 D0 07 83",
+      "shape": "servo_bus",
+      "command": {
+        "id": 3,
+        "name": "SERVO_CMD_WRITE"
+      },
+      "fields": {
+        "servo_id": 3,
+        "start_register": 41,
+        "acceleration": 100,
+        "goal_position_counts": 2048,
+        "goal_time": 0,
+        "goal_speed": 2000
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab.servo_home, ServoTab.send_servo_cmd"
+    },
+    {
+      "name": "servo_all_home_id4",
+      "hex": "FF FF 04 0A 03 29 64 00 08 00 00 D0 07 82",
+      "shape": "servo_bus",
+      "command": {
+        "id": 3,
+        "name": "SERVO_CMD_WRITE"
+      },
+      "fields": {
+        "servo_id": 4,
+        "start_register": 41,
+        "acceleration": 100,
+        "goal_position_counts": 2048,
+        "goal_time": 0,
+        "goal_speed": 2000
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab.servo_home, ServoTab.send_servo_cmd"
+    },
+    {
+      "name": "servo_all_home_id5",
+      "hex": "FF FF 05 0A 03 29 64 00 08 00 00 D0 07 81",
+      "shape": "servo_bus",
+      "command": {
+        "id": 3,
+        "name": "SERVO_CMD_WRITE"
+      },
+      "fields": {
+        "servo_id": 5,
+        "start_register": 41,
+        "acceleration": 100,
+        "goal_position_counts": 2048,
+        "goal_time": 0,
+        "goal_speed": 2000
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab.servo_home, ServoTab.send_servo_cmd"
+    },
+    {
+      "name": "servo_all_home_id6",
+      "hex": "FF FF 06 0A 03 29 64 00 08 00 00 D0 07 80",
+      "shape": "servo_bus",
+      "command": {
+        "id": 3,
+        "name": "SERVO_CMD_WRITE"
+      },
+      "fields": {
+        "servo_id": 6,
+        "start_register": 41,
+        "acceleration": 100,
+        "goal_position_counts": 2048,
+        "goal_time": 0,
+        "goal_speed": 2000
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab.servo_home, ServoTab.send_servo_cmd"
+    },
+    {
+      "name": "servo_torque_on_id1",
+      "hex": "FF FF 01 04 03 28 01 CE",
+      "shape": "servo_bus",
+      "command": {
+        "id": 3,
+        "name": "SERVO_CMD_WRITE"
+      },
+      "fields": {
+        "servo_id": 1,
+        "start_register": 40,
+        "torque_enable": 1
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab.send_servo_torque"
+    },
+    {
+      "name": "servo_torque_off_id1",
+      "hex": "FF FF 01 04 03 28 00 CF",
+      "shape": "servo_bus",
+      "command": {
+        "id": 3,
+        "name": "SERVO_CMD_WRITE"
+      },
+      "fields": {
+        "servo_id": 1,
+        "start_register": 40,
+        "torque_enable": 0
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab.send_servo_torque",
+      "note": "Torque off lets the joint go limp. The arm can fall under gravity."
+    },
+    {
+      "name": "servo_read_position_id1",
+      "hex": "FF FF 01 04 02 38 02 BE",
+      "shape": "servo_bus",
+      "command": {
+        "id": 2,
+        "name": "SERVO_CMD_READ"
+      },
+      "fields": {
+        "servo_id": 1,
+        "start_register": 56,
+        "byte_count": 2
+      },
+      "safety": "read",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab._read_all_fallback",
+      "note": "The app defines this function but nothing calls it."
+    },
+    {
+      "name": "coordinate_reset_home",
+      "hex": "FF FF FF 10 08 00 00 C8 00 00 00 C8 00 00 00 00 00 E8 03 6D",
+      "shape": "arm_command",
+      "command": {
+        "id": 8,
+        "name": "CMD_COORDINATE_SET"
+      },
+      "fields": {
+        "pitch_deg": 0.0,
+        "x_mm": 200,
+        "y_mm": 0,
+        "z_mm": 200,
+        "roll_deg": 0,
+        "claw": 0,
+        "time_ms": 1000
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.coord_tab: CoordTab.home_all, CoordTab.send_coordinate_move"
+    },
+    {
+      "name": "move_increment_x_plus_10",
+      "hex": "FF FF FF 10 32 0A 00 00 00 00 00 00 00 00 00 00 00 F4 01 BF",
+      "shape": "arm_command",
+      "command": {
+        "id": 50,
+        "name": "CMD_ARM_MOVE_INC"
+      },
+      "fields": {
+        "dx_mm": 10,
+        "dy_mm": 0,
+        "dz_mm": 0,
+        "dpitch_deg": 0.0,
+        "droll_deg": 0,
+        "dclaw": 0,
+        "time_ms": 500
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.coord_tab: CoordTab.adjust_coord"
+    },
+    {
+      "name": "get_current_coordinates",
+      "hex": "FF FF FF 02 0B F3",
+      "shape": "arm_command",
+      "command": {
+        "id": 11,
+        "name": "CMD_GET_CUR_COORDS"
+      },
+      "fields": {},
+      "safety": "read",
+      "source": "nexarm_qt.ui.coord_tab: CoordTab (btn_get); nexarm_qt.ui.main_window: MainWindow.on_nav_changed"
+    },
+    {
+      "name": "read_firmware_version",
+      "hex": "FF FF FF 02 01 FD",
+      "shape": "arm_command",
+      "command": {
+        "id": 1,
+        "name": "CMD_FIRMWARE_VERSION_CHECK"
+      },
+      "fields": {},
+      "safety": "read",
+      "source": "nexarm_qt.ui.system_tab: SystemTab._read_firmware_versions"
+    },
+    {
+      "name": "read_battery_voltage",
+      "hex": "FF FF FF 02 02 FC",
+      "shape": "arm_command",
+      "command": {
+        "id": 2,
+        "name": "CMD_CHECK_BAT_LEVEL_CHECK"
+      },
+      "fields": {},
+      "safety": "read",
+      "source": "nexarm_qt.ui.system_tab: SystemTab.setup_ui_manual (btn_bat)"
+    },
+    {
+      "name": "read_joint_positions",
+      "hex": "FF FF FF 02 41 BD",
+      "shape": "arm_command",
+      "command": {
+        "id": 65,
+        "name": "CMD_GET_REAL_JOINT_ANGLES"
+      },
+      "fields": {},
+      "safety": "read",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab.read_and_sync"
+    },
+    {
+      "name": "read_coordinate_limits",
+      "hex": "FF FF FF 02 50 AE",
+      "shape": "arm_command",
+      "command": {
+        "id": 80,
+        "name": "CMD_GET_COORD_LIMITS"
+      },
+      "fields": {},
+      "safety": "read",
+      "source": "nexarm_qt.ui.system_tab: SystemTab.read_coord_limits"
+    },
+    {
+      "name": "read_kinematics_params",
+      "hex": "FF FF FF 02 40 BE",
+      "shape": "arm_command",
+      "command": {
+        "id": 64,
+        "name": "CMD_GET_KINEMATICS_PARAM"
+      },
+      "fields": {},
+      "safety": "read",
+      "source": "nexarm_qt.ui.system_tab: SystemTab._build_kinematics_config (btn_read_kin)"
+    },
+    {
+      "name": "read_chassis_config",
+      "hex": "FF FF FF 02 56 A8",
+      "shape": "arm_command",
+      "command": {
+        "id": 86,
+        "name": "CMD_GET_CHASSIS_CONFIG"
+      },
+      "fields": {},
+      "safety": "read",
+      "source": "nexarm_qt.ui.system_tab: SystemTab.read_chassis_config"
+    },
+    {
+      "name": "scan_wifi_channels",
+      "hex": "FF FF FF 02 57 A7",
+      "shape": "arm_command",
+      "command": {
+        "id": 87,
+        "name": "CMD_SCAN_WIFI_CHANNELS"
+      },
+      "fields": {},
+      "safety": "read",
+      "source": "nexarm_qt.ui.peripheral_tab: PeripheralTab (btn_scan_ch, btn_mac_scan)"
+    },
+    {
+      "name": "action_edit_query",
+      "hex": "FF FF FF 02 7F 7F",
+      "shape": "arm_command",
+      "command": {
+        "id": 127,
+        "name": "CMD_ACTION_EDIT_QUERY"
+      },
+      "fields": {},
+      "safety": "read",
+      "source": "nexarm_qt.ui.teach_tab: TeachTab._ae_query"
+    },
+    {
+      "name": "sync_teach_query",
+      "hex": "FF FF FF 02 87 77",
+      "shape": "arm_command",
+      "command": {
+        "id": 135,
+        "name": "CMD_SYNC_TEACH_QUERY"
+      },
+      "fields": {},
+      "safety": "read",
+      "source": "nexarm_qt.ui.teach_tab: TeachTab._st_query"
+    },
+    {
+      "name": "read_servo_offset_id1",
+      "hex": "FF FF FF 03 3A 01 C2",
+      "shape": "arm_command",
+      "command": {
+        "id": 58,
+        "name": "CMD_GET_POS_OFFSET"
+      },
+      "fields": {
+        "servo_id": 1
+      },
+      "safety": "read",
+      "source": "nexarm_qt.comm_manager: CommManager._read_all_offsets",
+      "note": "The app sends this for servos 1 to 6, 50 ms apart, right after every connect."
+    },
+    {
+      "name": "read_servo_offset_id2",
+      "hex": "FF FF FF 03 3A 02 C1",
+      "shape": "arm_command",
+      "command": {
+        "id": 58,
+        "name": "CMD_GET_POS_OFFSET"
+      },
+      "fields": {
+        "servo_id": 2
+      },
+      "safety": "read",
+      "source": "nexarm_qt.comm_manager: CommManager._read_all_offsets",
+      "note": "The app sends this for servos 1 to 6, 50 ms apart, right after every connect."
+    },
+    {
+      "name": "read_servo_offset_id3",
+      "hex": "FF FF FF 03 3A 03 C0",
+      "shape": "arm_command",
+      "command": {
+        "id": 58,
+        "name": "CMD_GET_POS_OFFSET"
+      },
+      "fields": {
+        "servo_id": 3
+      },
+      "safety": "read",
+      "source": "nexarm_qt.comm_manager: CommManager._read_all_offsets",
+      "note": "The app sends this for servos 1 to 6, 50 ms apart, right after every connect."
+    },
+    {
+      "name": "read_servo_offset_id4",
+      "hex": "FF FF FF 03 3A 04 BF",
+      "shape": "arm_command",
+      "command": {
+        "id": 58,
+        "name": "CMD_GET_POS_OFFSET"
+      },
+      "fields": {
+        "servo_id": 4
+      },
+      "safety": "read",
+      "source": "nexarm_qt.comm_manager: CommManager._read_all_offsets",
+      "note": "The app sends this for servos 1 to 6, 50 ms apart, right after every connect."
+    },
+    {
+      "name": "read_servo_offset_id5",
+      "hex": "FF FF FF 03 3A 05 BE",
+      "shape": "arm_command",
+      "command": {
+        "id": 58,
+        "name": "CMD_GET_POS_OFFSET"
+      },
+      "fields": {
+        "servo_id": 5
+      },
+      "safety": "read",
+      "source": "nexarm_qt.comm_manager: CommManager._read_all_offsets",
+      "note": "The app sends this for servos 1 to 6, 50 ms apart, right after every connect."
+    },
+    {
+      "name": "read_servo_offset_id6",
+      "hex": "FF FF FF 03 3A 06 BD",
+      "shape": "arm_command",
+      "command": {
+        "id": 58,
+        "name": "CMD_GET_POS_OFFSET"
+      },
+      "fields": {
+        "servo_id": 6
+      },
+      "safety": "read",
+      "source": "nexarm_qt.comm_manager: CommManager._read_all_offsets",
+      "note": "The app sends this for servos 1 to 6, 50 ms apart, right after every connect."
+    },
+    {
+      "name": "torque_all_on",
+      "hex": "FF FF FF 03 3D 01 BF",
+      "shape": "arm_command",
+      "command": {
+        "id": 61,
+        "name": "CMD_SET_TORQUE"
+      },
+      "fields": {
+        "enable": 1
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab.servo_torque_on_all"
+    },
+    {
+      "name": "torque_all_off",
+      "hex": "FF FF FF 03 3D 00 C0",
+      "shape": "arm_command",
+      "command": {
+        "id": 61,
+        "name": "CMD_SET_TORQUE"
+      },
+      "fields": {
+        "enable": 0
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab.servo_torque_off_all",
+      "note": "Torque off lets every joint go limp. The arm can fall under gravity."
+    },
+    {
+      "name": "action_group_stop",
+      "hex": "FF FF FF 02 04 FA",
+      "shape": "arm_command",
+      "command": {
+        "id": 4,
+        "name": "CMD_ACTION_GROUP_STOP"
+      },
+      "fields": {},
+      "safety": "motion",
+      "source": "nexarm_qt.ui.servo_tab: ServoTab.act_stop"
+    },
+    {
+      "name": "stop_all_motors",
+      "hex": "FF FF FF 02 0E F0",
+      "shape": "arm_command",
+      "command": {
+        "id": 14,
+        "name": "CMD_STOP_ALL_MOTOR"
+      },
+      "fields": {},
+      "safety": "motion",
+      "source": "nexarm_qt.ui.peripheral_tab: PeripheralTab._mec_stop, PeripheralTab._tank_stop, btn_stop_all"
+    },
+    {
+      "name": "face_track_start",
+      "hex": "FF FF FF 03 29 01 D3",
+      "shape": "arm_command",
+      "command": {
+        "id": 41,
+        "name": "CMD_FACE_TRACK"
+      },
+      "fields": {
+        "enable": 1
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.ai_tab: AITab._bind_pair, AITab.init_tracking_ui"
+    },
+    {
+      "name": "face_track_stop",
+      "hex": "FF FF FF 03 29 00 D4",
+      "shape": "arm_command",
+      "command": {
+        "id": 41,
+        "name": "CMD_FACE_TRACK"
+      },
+      "fields": {
+        "enable": 0
+      },
+      "safety": "motion",
+      "source": "nexarm_qt.ui.ai_tab: AITab._bind_pair, AITab.init_tracking_ui"
+    },
+    {
+      "name": "buzzer_default",
+      "hex": "FF FF FF 0E 09 64 00 00 00 64 00 00 00 02 00 D0 07 48",
+      "shape": "arm_command",
+      "command": {
+        "id": 9,
+        "name": "CMD_BUZZER_SET"
+      },
+      "fields": {
+        "on_ms": 100,
+        "off_ms": 100,
+        "count": 2,
+        "frequency_hz": 2000
+      },
+      "safety": "read",
+      "source": "nexarm_qt.ui.system_tab: SystemTab.set_buzzer, SystemTab.setup_ui_manual",
+      "note": "No motion and no stored change, so the class is read. It does sound the buzzer."
+    },
+    {
+      "name": "factory_reset",
+      "hex": "FF FF FF 02 54 AA",
+      "shape": "arm_command",
+      "command": {
+        "id": 84,
+        "name": "CMD_FACTORY_RESET"
+      },
+      "fields": {},
+      "safety": "persistent",
+      "source": "nexarm_qt.ui.system_tab: SystemTab.setup_ui_manual (btn_factory_reset)",
+      "note": "Never send. Listed so a library can recognize and refuse it."
+    },
+    {
+      "name": "servo_baud_all_recover_1m",
+      "hex": "FF FF FF 04 4A FE 00 B4",
+      "shape": "arm_command",
+      "command": {
+        "id": 74,
+        "name": "CMD_SERVO_WRITE_BAUD"
+      },
+      "fields": {
+        "servo_id": 254,
+        "baud_code": 0
+      },
+      "safety": "persistent",
+      "source": "nexarm_qt.ui.servo_advanced_tab: ServoAdvancedTab.recover_baud_all_1m",
+      "note": "Never send casually. Servo ID 254 means every servo. Code 0 is 1,000,000 baud."
+    }
+  ]
+}

@@ -354,7 +354,7 @@ The script unpacks the bundle with pyinstxtractor-ng and decompiles with decompy
 
 decompyle3 also misplaces code. In `CoordTab.home_all` it put the send inside the loop, which would make RESET send seven frames. The bytecode shows the send after the loop, so RESET sends one frame. `PeripheralTab._send_mec_combined` had the same problem. Every frame-building function used on this page was checked against its bytecode for loop placement.
 
-The frames in [`tests/fixtures/golden_frames.json`](../tests/fixtures/golden_frames.json) were rebuilt with the same steps as `CommManager.send_packet` and the functions named in each entry's `source`.
+The frames in [`tests/fixtures/golden_frames.json`](../tests/fixtures/golden_frames.json) were rebuilt with the same steps as `CommManager.send_packet` and the functions named in each entry's `source`. Its `shape` field is `arm_command` for an arm command and `servo_bus` for a servo bus frame.
 
 ## Open questions
 
