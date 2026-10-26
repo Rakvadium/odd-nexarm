@@ -159,6 +159,47 @@ def test_out_of_range_field_is_refused_at_construction(build: Callable[[], Comma
         build()
 
 
+@pytest.mark.parametrize(
+    ("cls", "fields", "message"),
+    [
+        (
+            MoveServo,
+            '{"servo": 1, "acceleration": 100, "position": 2048.6, "speed": 2000}',
+            "position 2048.6 is not a whole number",
+        ),
+        (
+            MoveServo,
+            '{"servo": 1.5, "acceleration": 100, "position": 2048, "speed": 2000}',
+            "servo 1.5 is not a whole number",
+        ),
+        (
+            MoveServo,
+            '{"servo": 1, "acceleration": 100, "position": NaN, "speed": 2000}',
+            "position nan is not a whole number",
+        ),
+        (
+            MoveTo,
+            '{"pitch": 0, "x": 200.5, "y": 0, "z": 200, "roll": 0, "claw": 0, "time_ms": 1000}',
+            "x 200.5 is not a whole number",
+        ),
+        (
+            MoveBy,
+            '{"dx": 0, "dy": 0, "dz": 0, "dpitch": 0, "droll": 0, "dclaw": 0, "time_ms": 499.9}',
+            "time_ms 499.9 is not a whole number",
+        ),
+        (SetTorque, '{"on": 0.5}', "on 0.5 is not a whole number"),
+    ],
+)
+def test_fraction_in_a_whole_number_field_is_refused(cls: type[Command], fields: str, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        cls(**json.loads(fields))
+
+
+def test_whole_number_field_takes_a_float_with_no_fraction() -> None:
+    move = MoveServo(**json.loads('{"servo": 1, "acceleration": 100.0, "position": 2048.0, "speed": 2000}'))
+    assert encode(move) == bytes.fromhex("FF FF 01 0A 03 29 64 00 08 00 00 D0 07 85")
+
+
 def test_pitch_goes_out_in_tenths_rounded() -> None:
     raw = encode(MoveTo(pitch=12.37, x=0, y=0, z=0, roll=0, claw=0, time_ms=0))
     assert raw == bytes.fromhex("FF FF FF 10 08 7C 00 00 00 00 00 00 00 00 00 00 00 00 00 6C")

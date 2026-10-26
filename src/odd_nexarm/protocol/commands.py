@@ -15,9 +15,10 @@ scale.
 fields. So pyright checks a call such as `SetTorque(on=True)` against the fields, and nobody writes a decorator.
 
 Building a command runs `Command.__post_init__`, which checks every field against its `Wire` and raises
-ValueError for a value that does not fit. A command that exists has passed those checks, so `encode` cannot
-fail. `encode` walks the same fields in order, scales each value, packs them with `struct`, and hands the
-bytes to `Frame`, which adds the header, the length, and the checksum.
+ValueError for a value that does not fit. A field typed `int` or `bool` also refuses a fraction such as 2048.6,
+because values will arrive as JSON from callers that may not round them. A command that exists has passed those
+checks, so `encode` cannot fail. `encode` walks the same fields in order, scales each value, packs them with
+`struct`, and hands the bytes to `Frame`, which adds the header, the length, and the checksum.
 
 To add a command, copy the nearest class with the same shape and change the class line and the fields.
 """
@@ -126,6 +127,8 @@ class _Param:
 
     name: str
     wire: Wire
+    whole: bool
+    """True when the field's type is `int` or `bool`, so a value with a fraction is refused."""
     fixed_value: Any
     """The value of a `fixed()` param, which the constructor does not take. None for a param the caller sets."""
     is_address: bool
@@ -178,7 +181,8 @@ class Command(ABC):
             if not wires:
                 raise TypeError(f"{cls.__name__}.{each.name} needs a type that carries a Wire, such as U8")
             is_address = device is Device.SERVO and each.name == "servo"
-            params.append(_Param(each.name, wires[0], None if each.init else each.default, is_address))
+            whole = issubclass(get_args(hints[each.name])[0], int)
+            params.append(_Param(each.name, wires[0], whole, None if each.init else each.default, is_address))
         if device is Device.SERVO and not any(param.is_address for param in params):
             raise TypeError(f"{cls.__name__} goes to a servo, so it needs a servo field")
         for other in _REGISTRY.get((device, code), []):
@@ -197,12 +201,23 @@ class Command(ABC):
         _REGISTRY.setdefault((device, code), []).append(cls)
 
     def __post_init__(self) -> None:
-        """Raise ValueError naming the field, the value, and the allowed range, for any value its Wire cannot carry."""
+        """Raise ValueError naming the field and the value, for any value the field cannot take.
+
+        A field typed `int` or `bool` refuses a fraction. Every field refuses a value its Wire cannot carry, and that
+        message also gives the allowed range.
+        """
         for param in _PARAMS[type(self)]:
             value = getattr(self, param.name)
+            if param.whole and not _is_whole(value):
+                raise ValueError(f"{param.name} {value!r} is not a whole number")
             if not param.wire.accepts(value):
                 low, high = param.wire.low / param.wire.scale, param.wire.high / param.wire.scale
                 raise ValueError(f"{param.name} {value!r} is outside {low:g}..{high:g}")
+
+
+def _is_whole(value: float) -> bool:
+    """True for an int, or a float with nothing after the point, such as 2048.0 from JSON."""
+    return isinstance(value, int) or float(value).is_integer()
 
 
 class Query[R: Reply](Command):
