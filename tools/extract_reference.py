@@ -81,6 +81,7 @@ def run_py38(python38, code, args, cwd, timeout=None):
     """
     return subprocess.run(
         [python38, "-I", "-c", code, *map(str, args)],
+        check=False,
         cwd=cwd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
