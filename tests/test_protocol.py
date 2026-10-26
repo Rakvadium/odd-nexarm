@@ -435,22 +435,55 @@ def test_good_frame_inside_from_an_unknown_address_does_not_split_a_reply() -> N
     ]
 
 
+def with_checksum(body: bytes) -> bytes:
+    """`FF FF`, then `body`, then the Feetech checksum of `body` as docs/protocol.md gives it."""
+    return b"\xff\xff" + body + bytes([~sum(body) & 0xFF])
+
+
+def test_every_battery_reading_in_a_clean_stream_parses() -> None:
+    reader = ReplyReader()
+    wrong = [
+        mv
+        for mv in range(0x10000)
+        if reader.feed(with_checksum(bytes([0xFF, 4, 2, mv & 0xFF, mv >> 8]))) != [Battery(millivolts=mv)]
+    ]
+    assert wrong == []
+
+
+def test_every_servo_position_in_a_clean_stream_parses() -> None:
+    reader = ReplyReader()
+    wrong = [
+        (servo, position)
+        for servo in range(1, 7)
+        for position in range(4096)
+        if reader.feed(with_checksum(bytes([servo, 4, 0, position & 0xFF, position >> 8])))
+        != [ServoPosition(servo=servo, position=position)]
+    ]
+    assert wrong == []
+
+
 BATTERY_7389 = bytes.fromhex("FF FF FF 04 02 DD 1C 01")
 """Also reads as a stray FF, then an error status from servo 4 with no data, then a stray 01."""
 
 
 @pytest.mark.parametrize(
-    ("stream", "inner"),
+    ("stream", "whole", "inner", "inner_ends"),
     [
-        (BATTERY_7389, ServoError(servo=4, error=0xDD, data=b"")),
-        (b"\xff" + SERVO_6_AT_2048 + b"\x01", ServoPosition(servo=6, position=2048)),
+        (BATTERY_7389, Battery(millivolts=7389), ServoError(servo=4, error=0xDD, data=b""), 7),
+        (
+            b"\xff" + SERVO_6_AT_2048 + b"\x01",
+            Frame(address=0xFF, code=4, data=b"\x00\x00\x08\xed"),
+            ServoPosition(servo=6, position=2048),
+            9,
+        ),
     ],
 )
-def test_frame_inside_a_window_that_also_passes_wins_for_every_split(stream: bytes, inner: Reply) -> None:
-    assert ReplyReader().feed(stream) == [inner]
-    for cut in range(1, len(stream)):
+def test_window_wins_once_complete_and_the_frame_inside_wins_only_while_it_is_not(
+    stream: bytes, whole: Reply | Frame, inner: Reply, inner_ends: int
+) -> None:
+    for cut in range(1, len(stream) + 1):
         reader = ReplyReader()
-        assert reader.feed(stream[:cut]) + reader.feed(stream[cut:]) == [inner], cut
+        assert reader.feed(stream[:cut]) + reader.feed(stream[cut:]) == [inner if cut == inner_ends else whole], cut
 
 
 def test_good_window_wins_over_a_frame_that_ends_after_it() -> None:

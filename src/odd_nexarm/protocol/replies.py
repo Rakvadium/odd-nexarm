@@ -199,25 +199,25 @@ type Inbound = Reply | Frame | TextLine | ChecksumMismatch | MalformedReply
 class ReplyReader:
     """Finds replies in the bytes that come from the arm, over serial or Wi-Fi.
 
-    Feed it each chunk in arrival order, however the bytes were split. Feeding the same bytes in any split gives the
-    same items in the same order. Between calls it keeps at most one partial frame and one partial text line, so its
-    memory stays bounded.
+    Feed it each chunk in arrival order, however the bytes were split. Between calls it keeps at most one partial
+    frame and one partial text line, so its memory stays bounded.
 
-    A window is the `length + 4` bytes that start at a header. Before it reads a window, the reader looks inside it
-    for a good frame from a device the arm has, at address 1 to 6, 5A, or FF. If it finds one, the bytes before that
-    frame are dropped, with no `ChecksumMismatch`. So a stray `FF`, or a frame cut short, never holds back a good frame
-    that follows it, even when no more bytes come. A frame from any other address does not count. Every arm reply
-    has a second header one byte in, made of its second `FF` and its address `FF`, and that must not split it.
+    A window is the `length + 4` bytes that start at a header. When the whole window has arrived, the reader reads it
+    and never looks inside. A good checksum gives the reply, and a bad one gives a `ChecksumMismatch` and drops one
+    byte. So a clean stream always parses as sent.
 
-    Some bytes read two ways, and nothing in them says which is right. The reader picks one by rule.
+    When the window has not fully arrived, the reader looks inside the bytes it has for a good frame from a device
+    the arm has, at address 1 to 6, 5A, or FF. If it finds one, it drops the bytes before that frame, with no
+    `ChecksumMismatch`, and reads on from there. So a stray `FF`, or a frame cut short, never holds back a good frame
+    that follows it, even when no more bytes come. If it finds none, it waits for more bytes. A frame from any other
+    address does not count. Every arm reply has a second header one byte in, made of its second `FF` and its address
+    `FF`, and that must not split it.
 
-    - A window and a frame inside it both pass their checksums. `FF FF FF 04 02 DD 1C 01` is a battery reply of
-      7389 mV. It is also a stray `FF`, an error status from servo 4, and a stray `01`. The reader takes the frame
-      inside, here the servo error. It cannot wait to see whether the window is good, because the frame inside may be
-      the last bytes the arm sends. Deciding the same way when the whole window has arrived keeps the result
-      independent of the split.
-    - A window passes its checksum, and a frame starts inside it but ends after it. The reader takes the window,
-      because taking the later frame would mean holding a good window until more bytes come.
+    This costs one case where the split changes the result. `FF FF FF 04 02 DD 1C 01` is a battery reply of 7389 mV.
+    It also holds a good error status from servo 4 in bytes 2 to 7. Fed whole, it reads as the battery reply. Cut
+    after byte 7, the window is not complete but the servo frame is, so it reads as the servo error and the battery
+    reply is lost. Only a reply whose bytes happen to hold a good inner frame, cut exactly where that frame ends,
+    reads this way.
 
     Bytes outside frames become `TextLine` items, filtered the way the app filters its log (see "Text lines" in
     docs/protocol.md). Two choices differ from the app.
@@ -258,12 +258,12 @@ class ReplyReader:
                 pending = pending[1:]
                 continue
             window = pending[: length + 4]
-            inner = _good_frame_inside(window)
-            if inner is not None:
+            if len(window) < length + 4:
+                inner = _good_frame_inside(window)
+                if inner is None:
+                    break
                 pending = pending[inner:]
                 continue
-            if len(window) < length + 4:
-                break
             if not _is_good(window):
                 # Drop one byte, not the whole frame, so a false header inside text cannot swallow a real frame.
                 out.append(ChecksumMismatch(window))
