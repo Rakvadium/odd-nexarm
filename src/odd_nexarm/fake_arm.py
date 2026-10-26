@@ -32,8 +32,10 @@ class FakeArm(Transport):
     It keeps six servo positions, each starting at 2048, and each servo's torque, starting on. Every frame written
     to it is decoded with `decode_command`, added to `received`, then acted on:
 
-    - `MoveServo` sets that servo's position at once, even with torque off. `SetServoTorque` and `SetTorque` set
-      torque.
+    - `MoveServo` sets that servo's position at once. With that servo's torque off it changes nothing, because a
+      limp Feetech servo does not move to its goal. What the real servo does with that goal when torque comes back
+      on is unknown until a hardware check, so the fake leaves the position where it is. `SetServoTorque` and
+      `SetTorque` set torque.
     - A read command that has a reply type gets that reply, built from its layout in docs/protocol.md. The pose in
       a `ReadPose` reply is always `RESET_POSE`. The angles in a `ReadJointPositions` reply are
       `(position - 2048) * 360 / 4096` degrees, the app's servo page formula. That the arm sends the same is a
@@ -82,7 +84,7 @@ class FakeArm(Transport):
 
     def _act_on(self, command: Command | Frame) -> None:
         match command:
-            case MoveServo(servo=servo, position=position):
+            case MoveServo(servo=servo, position=position) if self.torque[servo - 1]:
                 self.positions[servo - 1] = position
             case SetServoTorque(servo=servo, on=on):
                 self.torque[servo - 1] = on

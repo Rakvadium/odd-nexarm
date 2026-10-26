@@ -17,6 +17,7 @@ from odd_nexarm.protocol import (
     ReadPose,
     ReadServoPosition,
     ReplyReader,
+    ServoPosition,
     SetServoTorque,
     SetTorque,
     TextLine,
@@ -45,6 +46,27 @@ def test_torque_off_is_applied_and_recorded() -> None:
     assert send(arm, SetTorque(on=False), SetServoTorque(servo=3, on=True)) == []
     assert arm.torque == [False, False, True, False, False, False]
     assert arm.received == [SetTorque(on=False), SetServoTorque(servo=3, on=True)]
+
+
+@pytest.mark.parametrize("torque_off", [SetServoTorque(servo=1, on=False), SetTorque(on=False)])
+def test_servo_move_with_torque_off_leaves_the_position(torque_off: Command) -> None:
+    arm = FakeArm()
+    move_servo = MoveServo(servo=1, acceleration=100, position=3000, speed=2000)
+    assert send(arm, torque_off, move_servo, ReadServoPosition(servo=1), ReadJointPositions()) == [
+        ServoPosition(servo=1, position=2048),
+        JointPositions(positions=(2048, 2048, 2048, 2048, 2048, 2048), angles=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
+    ]
+    assert arm.received == [torque_off, move_servo, ReadServoPosition(servo=1), ReadJointPositions()]
+
+
+def test_servo_move_after_torque_comes_back_on_moves_it() -> None:
+    arm = FakeArm()
+    torque = [SetServoTorque(servo=1, on=False), SetServoTorque(servo=1, on=True)]
+    move_servo = MoveServo(servo=1, acceleration=100, position=3000, speed=2000)
+    assert send(arm, *torque, move_servo, ReadServoPosition(servo=1), ReadJointPositions()) == [
+        ServoPosition(servo=1, position=3000),
+        JointPositions(positions=(3000, 2048, 2048, 2048, 2048, 2048), angles=(83.7, 0.0, 0.0, 0.0, 0.0, 0.0)),
+    ]
 
 
 def test_boot_text_arrives_as_text_lines_before_a_reply() -> None:
