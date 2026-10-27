@@ -117,7 +117,7 @@ Stage 1 passes when every servo settled 30 counts or less on the first hold and 
 
 Stage 2 passes when servo 5 got within 3 counts of the target in some pose after the first turn, every other servo stayed within 3 counts of its count before the move in every pose after both turns, and servo 5 ended within 3 counts of its start.
 
-Two separate layers check every command before it goes out. The library's safety layer checks each move against the servo's safe range, a step of at most 100 counts from where the servo rests, which is its last goal if it reads within 80 counts of it and its reading otherwise, speed at most 400, and acceleration at most 50. It never sends a factory reset or torque off. The script also has its own guard at the port. That guard lets through only read commands and moves at speed 200 or less and acceleration 50 or less. A move must also end within 25 counts of the stage 1 counts, and within 33 counts of the newest pose the guard has read. 33 is the most a servo may settle on the first hold, 30, plus 3, so the second hold may send a sagged servo back to its goal. The guard reads the poses itself, from the bytes that pass through it. So a bug in the safety layer still cannot send a bigger move, and a servo that moved since stage 1 cannot be sent further than 33 counts.
+Two separate layers check every command before it goes out. The library's safety layer checks each move against the servo's safe range, speed at most 1500, and acceleration at most 50. It never sends a factory reset or torque off. The script also has its own guard at the port. That guard lets through only read commands and moves at speed 200 or less and acceleration 50 or less. A move must also end within 25 counts of the stage 1 counts, and within 33 counts of the newest pose the guard has read. 33 is the most a servo may settle on the first hold, 30, plus 3, so the second hold may send a sagged servo back to its goal. The guard reads the poses itself, from the bytes that pass through it. So a bug in the safety layer still cannot send a bigger move, and a servo that moved since stage 1 cannot be sent further than 33 counts.
 
 If anything goes wrong, the script stops sending and closes the port. It does not send a hold on the way out.
 
@@ -170,7 +170,7 @@ The last line gives the path of the log file, in the same format as the read-onl
 
 ## The motion check
 
-This check runs the motion layer on the real arm for the first time. It answers three questions. Does a long move go out in small chunks that the safety layer allows, and does the arm follow them? Does the arm stop when another thread calls stop? Does every other joint stay still while the base turns?
+This check runs the motion layer on the real arm for the first time. It answers three questions. Does a long move go out as one command per servo, and does the arm follow it? Does the arm stop when another thread calls stop? Does every other joint stay still while the base turns?
 
 It asks for `yes` once, before it opens the port. Then it runs to the end on its own, in about 20 seconds.
 
@@ -181,20 +181,20 @@ It asks for `yes` once, before it opens the port. Then it runs to the end on its
 
 **Part 1, turn and back.**
 
-1. It turns the base, servo 1, 150 counts over 2 seconds. That is about 13 degrees. The safety layer refuses any step over 100 counts, so the motion layer sends the turn as three chunks of 50 counts, at speed 75. It prints each move it sent.
+1. It turns the base, servo 1, 150 counts over 2 seconds. That is about 13 degrees. The motion layer sends the turn as one move, at speed 90. It prints each move it sent.
 2. It waits 1 second and prints the closest the base came to its target.
 3. It turns the base back to its start the same way, waits 1 second, and prints where the base ended.
 
 **Part 2, a stop partway.**
 
 1. It starts a slow turn of the base, the same 150 counts over 4 seconds.
-2. After 1 second, a second thread calls stop. The move sends a hold and ends. A servo within 80 counts of its chunk's goal keeps that goal, so the base may finish the chunk it was in. Expect it to stop about 50 counts, roughly 4 degrees, from its start.
+2. After 1 second, a second thread calls stop. The move sends a hold and ends. The base stops where it should be by then, at 45 counts a second for 1 second. Expect it to stop about 45 counts, roughly 4 degrees, from its start.
 3. It listens for 1.5 seconds and prints where the base stopped. Then it listens for 1.5 seconds more and prints the furthest the base read from that count.
 4. It turns the base back to its start over 2 seconds.
 
 Then it prints, for each servo, the furthest it read from its count after the hold in any pose during both parts.
 
-Two separate layers check every command before it goes out. The safety layer checks each move against the servo's safe range, a step of at most 100 counts from where the servo rests, which is its last goal if it reads within 80 counts of it and its reading otherwise, speed at most 400, and acceleration at most 50. The script also has its own guard at the port. That guard lets through only read commands and moves at speed 200 or less and acceleration 50 or less. A move must also end within 160 counts of the base's start count, or within 33 counts for any other servo, and within 145 counts of the newest pose the guard has read itself. A chunk moves a servo's goal 60 counts, and the servo may read up to 80 short of the goal it starts from, so a chunk may land 140 counts from a reading. The guard allows that plus 5. A servo more than 80 counts behind its goal is measured from its reading, so the safety layer refuses a chunk that would land over 100 from it.
+Two separate layers check every command before it goes out. The safety layer checks each move against the servo's safe range, speed at most 1500, and acceleration at most 50. The script also has its own guard at the port. That guard lets through only read commands and moves at speed 200 or less and acceleration 50 or less. A move must also end within 160 counts of the base's start count, or within 33 counts for any other servo, and within 170 counts of the newest pose the guard has read itself. A turn is one move of 150 counts from the base's goal, and the base read up to 6 counts off its goal on the real arm. The guard allows 20 to spare.
 
 If anything goes wrong, the script stops sending and closes the port. It does not send a hold on the way out.
 
@@ -214,7 +214,7 @@ The script prints what it will do. Type `yes` and press Enter to start. Any othe
 ### What to watch and listen for
 
 - The hold should not move anything you can see. The elbow may dip a little.
-- In part 1 the base turns about 13 degrees, pauses for a second, and turns back. Each chunk should run into the next, so the turn looks like one slow, even sweep. Write down any stutter or pause between chunks. Nothing else should move.
+- In part 1 the base turns about 13 degrees, pauses for a second, and turns back. The turn should look like one slow, even sweep. Write down any stutter. Nothing else should move.
 - In part 2 the base starts a slower turn, stops after about a second, and stays there. Then it turns back.
 - Pull the plug if the base turns more than about 15 degrees, keeps turning after the stop, or if any other joint moves.
 
@@ -229,7 +229,7 @@ The script prints what it will do. Type `yes` and press Enter to start. Any othe
 **Summary.** Seven questions, each with `yes`, `no` and the reason in brackets, or `not run` and the reason.
 
 - Did the hold keep the arm still? `yes` means every servo settled 30 counts or less on the hold.
-- Did the turn go out in chunks? `yes` means the first turn went out as more than one move.
+- Did the turn go out as one write? `yes` means the first turn went out as one move.
 - Did the base reach its target? `yes` means some pose had the base within 8 counts of its target.
 - Did the base return to its start? `yes` means the last pose after the return had the base within 8 counts of its start.
 - Did stop end the slow turn partway? `yes` means the move ended early, and the base stopped more than 8 counts past its start and more than 8 counts short of its target.

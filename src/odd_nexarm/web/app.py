@@ -25,7 +25,7 @@ from odd_nexarm.safety import DEFAULT_LIMITS, Refused
 from .session import Busy, Disconnected, Event, Session, State
 
 MAX_JOG_COUNTS = 100
-"""The safety layer's step limit. A longer jog would be refused anyway."""
+"""The furthest one jog goes. A move goes further."""
 MAX_DURATION_S = 60.0
 HEARTBEAT_S = 1.0
 """How often `/ws` sends the state when nothing changed, so `pose_age_s` keeps counting up."""

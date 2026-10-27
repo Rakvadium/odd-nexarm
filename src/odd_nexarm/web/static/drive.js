@@ -23,6 +23,8 @@ const EVENT_TONES = {
   disconnected: "danger",
 };
 const JOG_DURATION_S = 0.5;
+const HOME_POSE = "rest";
+const HOME_DURATION_S = 1;
 const MAX_JOG_COUNTS = 100;
 const STOP_LATCH_MS = 1000;
 const RETRY_MIN_MS = 500;
@@ -99,7 +101,7 @@ function render() {
   else badge("activity", "Idle", "neutral");
 
   $("stop").setAttribute("aria-pressed", String(performance.now() < stopLatchedUntil));
-  for (const id of ["hold", "move-go", "pose-play", "sequence-play", "record-go"]) {
+  for (const id of ["home", "hold", "move-go", "pose-play", "sequence-play", "record-go"]) {
     $(id).setAttribute("aria-disabled", String(locked()));
   }
 
@@ -245,6 +247,7 @@ function wire() {
     true,
   );
 
+  onClick("home", () => act("Home", `/api/poses/${HOME_POSE}/play`, { duration_s: HOME_DURATION_S }));
   onClick("hold", () => act("Hold", "/api/hold"));
 
   $("move").addEventListener("submit", async (event) => {

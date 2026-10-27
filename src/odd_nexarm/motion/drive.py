@@ -2,7 +2,7 @@
 
 A held key or a tilted stick gives each servo a velocity in counts per second. Every tick, the web session calls
 `drive_step`, which moves each goal by the velocity times the tick's time, and returns a `MoveServo` for each servo
-whose goal reached a new whole count. A step is a few counts, far under the safety layer's step limit of 100.
+whose goal reached a new whole count. A step is a few counts.
 """
 
 import math
@@ -10,11 +10,12 @@ import math
 from odd_nexarm.protocol import MoveServo, PerServo
 from odd_nexarm.safety import SETTLED_COUNTS, Limits
 
-from .plan import MIN_SPEED, MOVE_ACCELERATION, per_servo
+from .plan import MIN_SPEED, per_servo
 
 type Velocity = PerServo[float]
 """How fast to drive each servo, in counts per second, servo 1 first. Positive turns the count up, 0 holds still."""
 
+DRIVE_ACCELERATION = 20
 MAX_VELOCITY = 300
 """The fastest any servo is driven, in counts per second, about 26 degrees a second. The page's speed setting, 10% to
 100%, scales it."""
@@ -51,7 +52,7 @@ def drive_step(
     moves = [
         MoveServo(
             servo=servo,
-            acceleration=MOVE_ACCELERATION,
+            acceleration=DRIVE_ACCELERATION,
             position=round(after),
             speed=min(max(math.ceil(abs(speed) * SPEED_HEADROOM), MIN_SPEED), limits.max_speed),
         )

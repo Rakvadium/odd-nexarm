@@ -20,7 +20,7 @@ from typing import cast
 
 from odd_nexarm.motion import Library, Mover, Step, Target
 from odd_nexarm.motion.drive import TICK_S, Velocity, drive_step
-from odd_nexarm.motion.plan import per_servo
+from odd_nexarm.motion.plan import here, per_servo
 from odd_nexarm.protocol import Command, Inbound, PerServo, Pose
 from odd_nexarm.safety import Refused, SafeArm
 from odd_nexarm.transport import Transport
@@ -231,15 +231,14 @@ class Session:
         """Creep each servo's goal at the newest velocity until it is all zeros, `DEADMAN_S` passes with no drive
         message, or a stop. Then hold. True unless a stop ended it. Runs on the worker.
 
-        It creeps from each servo's last goal, not its reading, so a sagging elbow does not drop when a drive starts.
+        It creeps from where each servo is, as `Mover.where` gives it, so a sagging elbow does not drop when a drive
+        starts.
         """
         self._arm.poll()
         seen = self._arm.last_pose
         if seen is None:
             raise Refused("no pose has arrived, so there is nowhere to drive from")
-        goals = per_servo(
-            float(self._arm.goals.get(servo, count)) for servo, count in enumerate(seen.pose.positions, start=1)
-        )
+        goals = per_servo(float(count) for count in here(seen.pose.positions, self._arm.goals))
         ticked = time.monotonic()
         while True:
             with self._lock:

@@ -146,11 +146,28 @@ def test_a_drive_while_a_move_runs_is_refused_as_busy(client: TestClient) -> Non
 
 def test_a_drive_stops_short_of_the_safe_range_edge(client: TestClient, arm: FakeArm) -> None:
     arm.positions[0] = 3700
+    settled(client, lambda state: base_of(state, "counts") == 3700)
     with client.websocket_connect("/ws") as socket:
         drive(socket, [300, 0, 0, 0, 0, 0], 0.6)
         socket.send_json({"type": "drive", "velocity": STILL})
         events_until(socket, "finished")
     assert (max(base_moves(arm)), base_of(at_rest(client), "counts")) == (3735, 3735)
+
+
+def test_a_drive_starts_from_where_a_servo_reads_when_it_is_far_from_its_last_goal(
+    client: TestClient, arm: FakeArm
+) -> None:
+    client.post("/api/move", json={"targets": [2179, None, None, None, None, None], "duration_s": 0.3})
+    at_rest(client)
+    arm.positions[0] = 2600
+    settled(client, lambda state: base_of(state, "counts") == 2600)
+    sent = len(base_moves(arm))
+    with client.websocket_connect("/ws") as socket:
+        drive(socket, [300, 0, 0, 0, 0, 0], 0.2)
+        socket.send_json({"type": "drive", "velocity": STILL})
+        events_until(socket, "finished")
+    # Creeping from the old goal, 2179, would swing the base back over 400 counts.
+    assert min(base_moves(arm)[sent:]) >= 2600
 
 
 def test_a_servo_held_back_by_its_load_stops_creeping_ahead(client: TestClient, arm: FakeArm) -> None:

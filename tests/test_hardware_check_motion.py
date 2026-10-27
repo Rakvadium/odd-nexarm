@@ -21,7 +21,7 @@ from odd_nexarm.protocol import (
 MEASURED: PerServo[int] = (2029, 2078, 2032, 2113, 2047, 2048)
 """The counts the real arm reported on 2026-10-26."""
 HALF = Timing(listen_s=0.3, settle_s=0.5, turn_s=1.0, pause_s=0.5, slow_s=2.0, stop_after_s=0.5)
-"""Half the real times, which keeps every chunk's speed under the guard's 200."""
+"""Half the real times, which keeps every turn's speed under the guard's 200."""
 
 
 def move(servo: int, position: int, *, speed: int = 100, acceleration: int = 20) -> MoveServo:
@@ -67,60 +67,48 @@ def test_every_answer_is_yes_on_an_arm_whose_elbow_sags_17_counts(
 ) -> None:
     arm = travelling(FakeArm(pose_interval_s=0.05, speed_scale=1.0))
     printed = run(arm, tmp_path, capsys)
+    stopped = sent(arm)[9][1]
+    # The stop lands 0.5 s into a turn at 90 counts a second, about 45 counts.
+    assert 2029 + 40 <= stopped <= 2029 + 55
     for line in [
-        "  Sent servo 1 to 2079 at speed 150, 2129 at speed 150, 2179 at speed 150.\n",
+        "  Sent servo 1 to 2179 at speed 180.\n",
         "  The base came closest to its target 2179 at 2179.\n",
-        "  Sent servo 1 to 2129 at speed 150, 2079 at speed 150, 2029 at speed 150.\n",
+        "  Sent servo 1 to 2029 at speed 180.\n",
         "  The base ended at 2029. Its start was 2029.\n",
-        "  Sent servo 1 to 2079 at speed 75, 2079 at speed 100.\n",
+        f"  Sent servo 1 to 2179 at speed 90, {stopped} at speed 100.\n",
         "  The move stopped and sent a hold.\n",
-        "  The base stopped at 2079.\n",
-        "  The furthest the base read from 2079 since is +0.\n",
+        f"  The base stopped at {stopped}.\n",
+        f"  The furthest the base read from {stopped} since is +0.\n",
         "  Furthest       150     0     0     0     0     0\n",
     ]:
         assert line in printed
     assert summary(printed) == [
         "  Did the hold keep the arm still? yes",
-        "  Did the turn go out in chunks? yes",
+        "  Did the turn go out as one write? yes",
         "  Did the base reach its target? yes",
         "  Did the base return to its start? yes",
         "  Did stop end the slow turn partway? yes",
         "  Did the base stay still after the stop? yes",
         "  Did the other servos stay still? yes",
     ]
-    assert sent(arm) == [
-        *HOLD,
-        (1, 2079),
-        (1, 2129),
-        (1, 2179),
-        (1, 2129),
-        (1, 2079),
-        (1, 2029),
-        (1, 2079),
-        *[(1, 2079), *HOLD[1:]],
-        (1, 2029),
-    ]
+    assert sent(arm) == [*HOLD, (1, 2179), (1, 2029), (1, 2179), *[(1, stopped), *HOLD[1:]], (1, 2029)]
     assert (tmp_path / "motion.txt").read_text().count(" tx ") == len(arm.received)
 
 
-def test_writes_that_never_reach_a_servo_are_refused_once_the_servo_reads_over_60_from_its_goal(
+def test_writes_that_never_reach_a_servo_answer_no_for_reaching_the_target_and_stopping_partway(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     arm = travelling(NoServoBus(pose_interval_s=0.05), elbow_sag=0)
     printed = run(arm, tmp_path, capsys)
-    assert (
-        "The safety layer refused a command, because servo 1 target 2179 is 150 counts from its current 2029, "
-        "over the step limit of 100. Stopped. Nothing more was sent.\n"
-    ) in printed
-    assert summary(printed)[1:] == [
-        "  Did the turn go out in chunks? not run (the check stopped before it)",
-        "  Did the base reach its target? not run (the check stopped before it)",
-        "  Did the base return to its start? not run (the check stopped before it)",
-        "  Did stop end the slow turn partway? not run (the check stopped before it)",
-        "  Did the base stay still after the stop? not run (the check stopped before it)",
-        "  Did the other servos stay still? not run (the check stopped before it)",
+    assert summary(printed) == [
+        "  Did the hold keep the arm still? yes",
+        "  Did the turn go out as one write? yes",
+        "  Did the base reach its target? no (the base came no closer to its target 2179 than 2029)",
+        "  Did the base return to its start? yes",
+        "  Did stop end the slow turn partway? no (the move stopped and the base stopped at 2029)",
+        "  Did the base stay still after the stop? yes",
+        "  Did the other servos stay still? yes",
     ]
-    assert sent(arm) == [*HOLD, (1, 2079), (1, 2129)]
 
 
 def test_a_servo_that_settles_more_than_30_on_the_hold_stops_the_check_before_any_turn(
@@ -130,7 +118,7 @@ def test_a_servo_that_settles_more_than_30_on_the_hold_stops_the_check_before_an
     printed = run(arm, tmp_path, capsys)
     assert summary(printed)[:2] == [
         "  Did the hold keep the arm still? no (on the hold, servo 3 moved -31)",
-        "  Did the turn go out in chunks? not run (the check stopped before it)",
+        "  Did the turn go out as one write? not run (the check stopped before it)",
     ]
     assert sent(arm) == HOLD
 
@@ -140,8 +128,8 @@ def test_a_servo_that_settles_more_than_30_on_the_hold_stops_the_check_before_an
     [
         (2179, move(1, 2189), True),
         (2179, move(1, 2190), False),
-        (2029, move(1, 2174), True),
-        (2029, move(1, 2175), False),
+        (2009, move(1, 2179), True),
+        (2009, move(1, 2180), False),
         (2029, move(2, 2111), True),
         (2029, move(2, 2112), False),
         (2029, move(1, 2049, speed=200), True),
@@ -153,8 +141,8 @@ def test_a_servo_that_settles_more_than_30_on_the_hold_stops_the_check_before_an
     ids=[
         "base 160 from start",
         "base 161 from start",
-        "step of 145",
-        "step of 146",
+        "step of 170",
+        "step of 171",
         "shoulder 33 from start",
         "shoulder 34 from start",
         "speed 200",
