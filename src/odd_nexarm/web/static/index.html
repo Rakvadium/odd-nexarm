@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en" data-chrome="calm" data-palette="default" data-mode="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NexArm</title>
+  <link rel="stylesheet" href="/odd-design/css/index.css">
+  <link rel="stylesheet" href="/static/drive.css">
+  <script type="module" src="/static/drive.js"></script>
+</head>
+<body>
+<div class="odd-shell">
+  <header class="odd-shell-header">
+    <h1 class="odd-heading">NexArm</h1>
+    <div class="odd-shell-status" role="status">
+      <span class="odd-badge" data-tone="neutral" id="connection">Connecting</span>
+      <span class="odd-badge" data-tone="neutral" id="activity">Idle</span>
+    </div>
+    <div class="odd-shell-actions">
+      <button class="odd-button" type="button" id="hold">Hold</button>
+      <button class="odd-estop arm-estop" type="button" id="stop" aria-pressed="false" aria-describedby="stop-keys">Stop</button>
+      <span class="odd-visually-hidden" id="stop-keys">Escape or Space also stops the arm.</span>
+    </div>
+  </header>
+
+  <main class="odd-shell-main odd-grid">
+    <section class="odd-card" data-span="8" aria-labelledby="joints-title">
+      <h2 class="odd-card-title" id="joints-title">Joints</h2>
+      <div class="odd-table-wrap" tabindex="0" aria-labelledby="joints-title">
+        <table class="odd-table">
+          <thead>
+            <tr>
+              <th scope="col">Servo</th>
+              <th scope="col" data-numeric>Reads</th>
+              <th scope="col" data-numeric>Goal</th>
+              <th scope="col">Safe range</th>
+              <th scope="col">Jog</th>
+            </tr>
+          </thead>
+          <tbody id="joints"></tbody>
+        </table>
+      </div>
+      <p class="odd-hint">A jog moves one servo at most 100 counts, over 0.5 s.</p>
+    </section>
+
+    <section class="odd-card" data-span="4" aria-labelledby="pose-title">
+      <h2 class="odd-card-title" id="pose-title">Pose</h2>
+      <div class="odd-stack" id="pose"></div>
+    </section>
+
+    <section class="odd-card" data-span="4" aria-labelledby="move-title">
+      <h2 class="odd-card-title" id="move-title">Move to</h2>
+      <form class="odd-stack" id="move">
+        <p class="odd-hint">Each slider follows the arm until you move it. Move sends only the servos you moved.</p>
+        <div class="odd-stack" id="move-fields"></div>
+        <div class="odd-field">
+          <label class="odd-label" for="move-duration">Duration (s)</label>
+          <input class="odd-input" type="number" id="move-duration" min="0.1" max="60" step="0.1" value="2" required>
+        </div>
+        <div class="odd-row">
+          <button class="odd-button" type="submit" data-variant="primary" id="move-go">Move</button>
+          <button class="odd-button" type="button" id="move-reset">Follow the arm</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="odd-card" data-span="4" aria-labelledby="library-title">
+      <h2 class="odd-card-title" id="library-title">Poses and sequences</h2>
+      <div class="odd-field">
+        <label class="odd-label" for="pose-name">Pose</label>
+        <div class="odd-row">
+          <select class="odd-select arm-grow" id="pose-name"></select>
+          <button class="odd-button" type="button" id="pose-play">Play</button>
+        </div>
+      </div>
+      <div class="odd-field">
+        <label class="odd-label" for="pose-duration">Pose duration (s)</label>
+        <input class="odd-input" type="number" id="pose-duration" min="0.1" max="60" step="0.1" value="2" required>
+      </div>
+      <div class="odd-field">
+        <label class="odd-label" for="sequence-name">Sequence</label>
+        <div class="odd-row">
+          <select class="odd-select arm-grow" id="sequence-name"></select>
+          <button class="odd-button" type="button" id="sequence-play">Play</button>
+        </div>
+      </div>
+      <form id="record">
+        <div class="odd-field">
+          <label class="odd-label" for="record-name">Record the current pose as</label>
+          <div class="odd-row">
+            <input class="odd-input arm-grow" id="record-name" required pattern="[a-z0-9]+(-[a-z0-9]+)*" aria-describedby="record-hint">
+            <button class="odd-button" type="submit" id="record-go">Record</button>
+          </div>
+          <p class="odd-hint" id="record-hint">Lowercase words joined by hyphens, such as look-left.</p>
+        </div>
+      </form>
+    </section>
+
+    <section class="odd-card" data-span="4" aria-labelledby="log-title">
+      <h2 class="odd-card-title" id="log-title">Log</h2>
+      <div class="odd-log arm-log" role="log" aria-labelledby="log-title" tabindex="0" id="log"></div>
+    </section>
+  </main>
+</div>
+
+<dialog class="odd-dialog" id="overwrite" role="alertdialog" aria-labelledby="overwrite-title" aria-describedby="overwrite-text">
+  <div class="odd-dialog-body">
+    <h2 class="odd-dialog-title" id="overwrite-title">Replace the pose?</h2>
+    <p class="odd-muted" id="overwrite-text"></p>
+    <div class="odd-dialog-actions">
+      <button class="odd-button" type="button" commandfor="overwrite" command="close" autofocus>Keep it</button>
+      <button class="odd-button" type="button" data-variant="danger" id="overwrite-go">Replace</button>
+    </div>
+  </div>
+</dialog>
+
+<template id="joint-row">
+  <tr>
+    <th scope="row"></th>
+    <td data-numeric></td>
+    <td data-numeric></td>
+    <td>
+      <div class="odd-stack arm-range">
+        <meter class="odd-meter"></meter>
+        <span class="odd-muted"></span>
+      </div>
+    </td>
+    <td>
+      <div class="odd-stepper" role="group">
+        <button class="odd-button" type="button" data-step="-50">−50</button>
+        <button class="odd-button" type="button" data-step="-10">−10</button>
+        <input class="odd-input" type="number" step="1">
+        <button class="odd-button" type="button" data-step="10">+10</button>
+        <button class="odd-button" type="button" data-step="50">+50</button>
+      </div>
+    </td>
+  </tr>
+</template>
+
+<template id="move-field">
+  <div class="odd-field">
+    <label class="odd-label"></label>
+    <div class="odd-range-field">
+      <input class="odd-slider" type="range" step="1">
+      <input class="odd-input" type="number" step="1">
+    </div>
+  </div>
+</template>
+
+<template id="pose-stat">
+  <div class="odd-stat">
+    <span class="odd-muted"></span>
+    <span class="odd-stat-value"></span>
+  </div>
+</template>
+</body>
+</html>

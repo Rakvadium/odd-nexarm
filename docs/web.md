@@ -1,6 +1,6 @@
 # Web server
 
-The web server, `odd_nexarm.web`, lets a browser drive the arm. It is the backend for the drive page, which comes next. For now `/` shows a placeholder.
+The web server, `odd_nexarm.web`, lets a browser drive the arm. It serves the drive page at `/`, and the API and stream below.
 
 It reaches the arm only through `SafeArm` and `Mover`, so every command passes the safety checks. Torque off, coordinate moves, and every persistent command are not reachable from it.
 
@@ -20,6 +20,37 @@ uv run python -m odd_nexarm.web --port COM3
 
 The server listens on `http://127.0.0.1:8000`, on this computer only. `--http-port` changes the port.
 
+## Open the drive page
+
+The page takes its styles and behaviors from odd-design, so build odd-design once, and again after you pull it:
+
+```sh
+cd ../odd-design
+bun install
+bun run build
+```
+
+Start the server, then open http://127.0.0.1:8000/ (or the port you gave `--http-port`):
+
+```sh
+uv run python -m odd_nexarm.web --fake
+```
+
+The server looks for odd-design in `--odd-design DIR`, else in the folder the `ODD_DESIGN_DIR` environment variable names, else in `../odd-design` next to this repo. It serves that checkout's `src/css/` at `/odd-design/css/` and its built `dist/js/` at `/odd-design/js/`. If either is missing, the server prints what to do at startup, and the page does not work until you build odd-design and restart the server.
+
+The page itself is `src/odd_nexarm/web/static/`: one HTML file, one script, `drive.js`, and a few layout rules in `drive.css`. There is no build step for it.
+
+## What the page does
+
+- **Header.** Badges show whether the arm is connected and what job runs. The Stop button sends `POST /api/stop`. Escape stops from anywhere on the page, and Space stops too unless you are typing in a field. Stop is never disabled. It shows pressed for a second after each stop. Hold holds the arm where it is.
+- **Joints.** Each servo's reading, its goal, a bar for where it sits in its safe range, and a jog control. The buttons jog by 10 or 50 counts over 0.5 s. A typed number jogs toward it, at most 100 counts.
+- **Pose.** The tool pose the arm reports, and how old it is.
+- **Move to.** A slider per servo, a duration, and Move. Each slider follows the arm until you move it, and Move sends only the servos you moved, as `null` for the rest. Follow the arm resets the sliders.
+- **Poses and sequences.** Play a saved pose over a duration, or a saved sequence. Record saves where the arm is under a name, and asks before it replaces a pose.
+- **Log.** Every event from the stream, colored by kind. It shows the server's last 100 events again after each reconnect.
+
+Every 409, 422, and 503 answer also shows as a toast with the server's reason. While the arm is disconnected or busy, Move, jog, Play, Hold, and Record are disabled. If the stream drops, the page reads "No server" and reconnects, waiting 0.5 s at first and up to 8 s.
+
 ## How it runs
 
 One session owns the arm for the whole life of the server, so `SafeArm.goals` lasts between moves. A move starts from the goals the last one left, which keeps the elbow from sagging again on each move.
@@ -37,6 +68,7 @@ Every body is JSON. Counts are servo counts, servo 1 first. `null` in a target l
 | Request | Body | Does |
 | --- | --- | --- |
 | `GET /api/state` | | The state message below. |
+| `GET /api/ranges` | | `{"ranges": [[341, 3755], ...]}`, each servo's safe range from the safety layer. |
 | `POST /api/stop` | | Stops the move, or holds the arm. |
 | `POST /api/hold` | | Holds the arm where it is. |
 | `POST /api/move` | `{"targets": [2179, null, null, null, null, null], "duration_s": 2.0}` | A joint move. |

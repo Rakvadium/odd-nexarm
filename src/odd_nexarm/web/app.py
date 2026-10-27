@@ -5,17 +5,20 @@ codes. The safety layer decides what reaches the arm, so nothing here repeats it
 """
 
 import asyncio
+import logging
 import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from odd_nexarm.motion import LibraryError
-from odd_nexarm.safety import Refused
+from odd_nexarm.safety import DEFAULT_LIMITS, Refused
 
 from .session import Busy, Disconnected, Event, Session, State
 
@@ -27,10 +30,10 @@ HEARTBEAT_S = 1.0
 
 type Seconds = Annotated[float, Field(gt=0, le=MAX_DURATION_S)]
 
-INDEX = """<!doctype html>
-<title>odd-nexarm</title>
-<p>The arm server is running. The drive page comes next. Until then, use the API in docs/web.md.</p>
-"""
+STATIC = Path(__file__).parent / "static"
+"""The drive page: `index.html`, `drive.js`, and `drive.css`."""
+
+log = logging.getLogger(__name__)
 
 
 class Strict(BaseModel):
@@ -75,8 +78,21 @@ def event_message(event: Event) -> dict[str, object]:
     return {"type": "event", "id": event.id, "kind": event.kind, "action": event.action, "message": event.message}
 
 
-def make_app(session: Session) -> FastAPI:
-    """The app over `session`. It starts the session when the server starts and closes it when the server stops."""
+def odd_design_problem(folder: Path) -> str | None:
+    """What keeps the drive page from loading odd-design out of `folder`, or None when nothing does."""
+    if not (folder / "src" / "css" / "index.css").is_file():
+        return f"No odd-design at {folder}. Pass --odd-design with the folder of an odd-design checkout."
+    if not (folder / "dist" / "js" / "enhance.js").is_file():
+        return f"odd-design at {folder} is not built. Run `bun run build` in that folder, then restart this server."
+    return None
+
+
+def make_app(session: Session, odd_design: Path | None = None) -> FastAPI:
+    """The app over `session`. It starts the session when the server starts and closes it when the server stops.
+
+    `odd_design` is the odd-design checkout the drive page loads its styles and behaviors from. Without it the
+    page cannot load them.
+    """
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
@@ -99,9 +115,22 @@ def make_app(session: Session) -> FastAPI:
     async def bad_library_input(_: Request, error: Exception) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, status_code=422)
 
-    @app.get("/", response_class=HTMLResponse)
-    def index() -> str:
-        return INDEX
+    @app.get("/")
+    def index() -> FileResponse:
+        return FileResponse(STATIC / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    if odd_design is not None:
+        if problem := odd_design_problem(odd_design):
+            log.warning(problem)
+        for kind, folder in [("css", odd_design / "src" / "css"), ("js", odd_design / "dist" / "js")]:
+            if folder.is_dir():
+                app.mount(f"/odd-design/{kind}", StaticFiles(directory=folder), name=f"odd-design-{kind}")
+
+    @app.get("/api/ranges")
+    def ranges() -> dict[str, object]:
+        """The safe range of each servo, servo 1 first, as `[low, high]` counts."""
+        return {"ranges": [list(pair) for pair in DEFAULT_LIMITS.ranges]}
 
     @app.get("/api/state")
     def get_state() -> dict[str, object]:
