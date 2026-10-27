@@ -463,6 +463,12 @@ The likely cause is steady-state error, a guess that fits both runs. A position-
 
 So `SafeArm` remembers the last goal it sent each servo. A hold re-sends that goal to a servo whose reported position is within 40 counts of it, and sends the reported position only to a servo further away or with no goal yet. With that, a second hold leaves a loaded servo where the first one did. The fix has not run on the real arm yet.
 
+## What the motion check measured
+
+`tools/hardware_check_motion.py` ran on 2026-10-26, and every answer was yes except one. The base turned from 2026 to 2176 over 2.0 s, sent as three chunks of 50 counts at speed 75, and came within 5 counts of its target. It came back to 2032, 6 counts past its start of 2026, so the check's "within 5" was too tight and is now 8. A slow turn over 4.0 s, stopped after 1.0 s, ended at 2073 and stayed there. No other servo read more than 1 count from where it was. The turns looked smooth. Counts going up turn the base to the arm's left, the viewer's right when facing it.
+
+As in the hold check, the elbow settled on the first hold of a new run, from 1985 to 1974.
+
 ## How the facts were checked
 
 The script unpacks the bundle with pyinstxtractor-ng and decompiles with decompyle3. decompyle3 could not rebuild some functions. Those include `CommManager.rx_loop`, `CommManager._connect_serial_worker`, the Wi-Fi connect and scan helpers, `ServoTab.flush_pending_servo_cmds`, and `SystemTab.set_buzzer`. Facts about those functions come from their Python 3.8 bytecode listings, which the script writes next to the decompiled code.

@@ -45,7 +45,7 @@ The hold re-sends a servo's goal when it reads within 40 counts of it, so a serv
 
 A name is lowercase words joined by hyphens, such as `look-left`. Every file is checked against the safety ranges when it is read and before it is written.
 
-The examples are `rest`, the arm's measured rest pose on 2026-10-26, and `look-left`, the base turned 150 counts from it, and the sequence `look-around`, which goes to `look-left` and back. Which way the base turns as counts go up has not been checked on the arm, so `look-left` may turn right.
+The examples are `rest`, the arm's measured rest pose on 2026-10-26, and `look-left`, the base turned 150 counts from it, and the sequence `look-around`, which goes to `look-left` and back. Counts going up turn the base to the arm's own left, which is the viewer's right when facing the arm (checked on the arm on 2026-10-26), so `look-left` means the arm's left.
 
 `Mover.play(library.sequence("look-around"))` plays a sequence.
 
