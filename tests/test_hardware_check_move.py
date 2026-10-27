@@ -1,0 +1,270 @@
+"""The hold and first-move hardware check, run whole against a streaming `FakeArm`. No real port is opened."""
+
+import re
+import sys
+from pathlib import Path
+
+import hardware_check_move
+import pytest
+from hardware_check_move import MoveGuard, run_check
+
+from odd_nexarm.fake_arm import FakeArm
+from odd_nexarm.protocol import (
+    ARM_ADDRESS,
+    Command,
+    FactoryReset,
+    MoveServo,
+    ReadBattery,
+    SetTorque,
+    decode_command,
+    encode,
+)
+from odd_nexarm.safety import Limits, SafeArm
+
+MEASURED = [2029, 2078, 2032, 2113, 2047, 2048]
+"""The counts the real arm reported on 2026-10-26."""
+
+
+def move(servo: int, position: int, *, speed: int = 100, acceleration: int = 20) -> MoveServo:
+    return MoveServo(servo=servo, acceleration=acceleration, position=position, speed=speed)
+
+
+HOLD = [move(1, 2029), move(2, 2078), move(3, 2032), move(4, 2113), move(5, 2047), move(6, 2048)]
+
+
+class NoServoBus(FakeArm):
+    """Takes servo bus frames in but never passes them to a servo, so no servo moves."""
+
+    def write(self, data: bytes) -> None:
+        if data[2] == ARM_ADDRESS:
+            super().write(data)
+        else:
+            self.received.append(decode_command(data))
+
+
+class Sagging(FakeArm):
+    """Servo 2 settles 4 counts below every goal it gets, as a joint might under the arm's weight."""
+
+    def write(self, data: bytes) -> None:
+        super().write(data)
+        command = self.received[-1]
+        if isinstance(command, MoveServo) and command.servo == 2:
+            self.positions[1] -= 4
+
+
+def streaming(arm: FakeArm) -> FakeArm:
+    arm.positions = list(MEASURED)
+    return arm
+
+
+def run(arm: FakeArm, tmp_path: Path, capsys: pytest.CaptureFixture[str], answer: str = "yes") -> str:
+    """Run the check against `arm` with short waits, answering `answer` at the stage 2 prompt, and return what it
+    printed. Fails if it prompts when `answer` is empty."""
+
+    def typed(prompt: str) -> str:
+        assert answer, "the check asked for stage 2"
+        print(prompt + answer)
+        return answer
+
+    run_check(arm, tmp_path / "move.txt", typed, listen_s=0.2, settle_s=0.2)
+    return capsys.readouterr().out
+
+
+def summary(printed: str) -> list[str]:
+    lines = printed.splitlines()
+    start = lines.index("Summary") + 1
+    return lines[start : lines.index("", start)]
+
+
+STAGE_1 = """\
+Stage 1. Hold.
+Listening 0.2 s before sending anything.
+  Servo            1     2     3     4     5     6
+  Start         2029  2078  2032  2113  2047  2048
+Sending a hold, every servo to its start count at speed 100 and acceleration 20.
+Listening 0.2 s.
+  After hold    2029  2078  2032  2113  2047  2048
+  Drift            0     0     0     0     0     0
+Trying three commands the safety layer must refuse.
+  Refused MoveServo(servo=5, acceleration=20, position=2547, speed=100), because servo 5 target 2547 is 500 counts \
+from its current 2047, over the step limit of 100.
+  Refused FactoryReset(), because FactoryReset has safety class persistent, and the safety layer never sends one.
+  Refused SetTorque(on=False), because torque off lets the arm fall.
+  Nothing was written for them.
+Stage 1 passed.
+
+Stage 2 moves servo 5, the wrist roll, from 2047 to 2067 at speed 100 and acceleration 20.
+That twists the gripper about 2 degrees. It waits 0.2 s, then moves servo 5 back to 2047 the same way
+and waits 0.2 s more. No other servo gets a command.
+
+Type yes to go on: yes
+"""
+
+
+def test_both_stages_pass_on_an_arm_that_holds_and_moves(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    arm = streaming(FakeArm(pose_interval_s=0.05))
+    assert run(arm, tmp_path, capsys) == (
+        STAGE_1
+        + f"""\
+Stage 2. Tiny move.
+Listening 0.2 s.
+  After move    2029  2078  2032  2113  2067  2048
+  Servo 5 reads 2067. The target was 2067.
+Listening 0.2 s.
+  After return  2029  2078  2032  2113  2047  2048
+  Servo 5 reads 2047. Its start was 2047.
+Stage 2 passed.
+
+Summary
+  Did the hold keep the arm still? yes
+  Did servo writes reach the servo? yes
+  Did the other servos stay still? yes
+  Did servo 5 return to its start? yes
+
+Saved every byte sent and received to {tmp_path / "move.txt"}
+"""
+    )
+    assert arm.received == [*HOLD, move(5, 2067), move(5, 2047)]
+    assert [line.split(" ms  ")[1] for line in (tmp_path / "move.txt").read_text().splitlines() if " tx " in line] == [
+        "tx  FF FF 01 0A 03 29 14 ED 07 00 00 64 00 5C",
+        "tx  FF FF 02 0A 03 29 14 1E 08 00 00 64 00 29",
+        "tx  FF FF 03 0A 03 29 14 F0 07 00 00 64 00 57",
+        "tx  FF FF 04 0A 03 29 14 41 08 00 00 64 00 04",
+        "tx  FF FF 05 0A 03 29 14 FF 07 00 00 64 00 46",
+        "tx  FF FF 06 0A 03 29 14 00 08 00 00 64 00 43",
+        "tx  FF FF 05 0A 03 29 14 13 08 00 00 64 00 31",
+        "tx  FF FF 05 0A 03 29 14 FF 07 00 00 64 00 46",
+    ]
+
+
+def test_writes_that_never_reach_a_servo_fail_stage_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    arm = streaming(NoServoBus(pose_interval_s=0.05))
+    printed = run(arm, tmp_path, capsys)
+    assert "  Servo 5 reads 2047. The target was 2067.\nListening 0.2 s." in printed
+    assert "Stage 2 did not pass." in printed
+    assert summary(printed) == [
+        "  Did the hold keep the arm still? yes",
+        "  Did servo writes reach the servo? no (servo 5 read 2047, the target was 2067)",
+        "  Did the other servos stay still? yes",
+        "  Did servo 5 return to its start? not shown (servo 5 never left its start)",
+    ]
+    assert arm.received == [*HOLD, move(5, 2067), move(5, 2047)]
+
+
+def test_a_drift_over_3_counts_stops_before_stage_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    arm = streaming(Sagging(pose_interval_s=0.05))
+    printed = run(arm, tmp_path, capsys, answer="")
+    assert (
+        "  After hold    2029  2074  2032  2113  2047  2048\n  Drift            0    -4     0     0     0     0\n"
+        in (printed)
+    )
+    assert "Stage 1 did not pass, so stage 2 does not run.\n" in printed
+    assert summary(printed) == [
+        "  Did the hold keep the arm still? no (a servo drifted more than 3 counts)",
+        "  Did servo writes reach the servo? not run (stage 1 did not pass)",
+        "  Did the other servos stay still? not run (stage 1 did not pass)",
+        "  Did servo 5 return to its start? not run (stage 1 did not pass)",
+    ]
+    assert arm.received == HOLD
+
+
+def test_any_answer_but_yes_stops_before_stage_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    arm = streaming(FakeArm(pose_interval_s=0.05))
+    printed = run(arm, tmp_path, capsys, answer="y")
+    assert "Type yes to go on: y\nStopped before stage 2. Nothing more was sent.\n" in printed
+    assert summary(printed)[1] == "  Did servo writes reach the servo? not run (you stopped before stage 2)"
+    assert arm.received == HOLD
+
+
+def test_an_arm_that_sends_no_pose_gets_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    arm = FakeArm(pose_interval_s=None)
+    assert run(arm, tmp_path, capsys, answer="") == (
+        "Stage 1. Hold.\n"
+        "Listening 0.2 s before sending anything.\n"
+        "No pose arrived in 0.2 s, so the check cannot see where the arm is. Stopped. Nothing more was sent.\n"
+        f"\nSaved every byte sent and received to {tmp_path / 'move.txt'}\n"
+    )
+    assert arm.received == []
+
+
+@pytest.mark.parametrize(
+    ("command", "allowed"),
+    [
+        (ReadBattery(), True),
+        (move(5, 2072, speed=200, acceleration=50), True),
+        (move(5, 2022), True),
+        (move(5, 2073), False),
+        (move(5, 2021), False),
+        (move(1, 2029, speed=201), False),
+        (move(1, 2029, acceleration=51), False),
+        (FactoryReset(), False),
+        (SetTorque(on=True), False),
+    ],
+)
+def test_the_guard_passes_reads_and_small_slow_moves_near_the_start(command: Command, allowed: bool) -> None:
+    arm = FakeArm(pose_interval_s=None)
+    guard = MoveGuard(arm)
+    guard.start = (2029, 2078, 2032, 2113, 2047, 2048)
+    try:
+        guard.write(encode(command))
+    except PermissionError as error:
+        assert str(error) == f"refusing to send {command}, which this check never sends"
+    assert arm.received == ([command] if allowed else [])
+
+
+def test_the_guard_passes_no_move_before_the_start_is_known() -> None:
+    arm = FakeArm(pose_interval_s=None)
+    with pytest.raises(PermissionError):
+        MoveGuard(arm).write(encode(move(5, 2047)))
+    assert arm.received == []
+
+
+def test_the_guard_stops_a_large_move_that_a_loose_safety_layer_lets_through() -> None:
+    arm = streaming(FakeArm(pose_interval_s=0.05))
+    guard = MoveGuard(arm)
+    guard.start = (2029, 2078, 2032, 2113, 2047, 2048)
+    with pytest.raises(PermissionError):
+        SafeArm(guard, Limits(max_step_counts=1000)).send(move(5, 2547))
+    assert arm.received == []
+
+
+def open_fake_port(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answer: str) -> list[FakeArm]:
+    """Make `main` take `answer` at every prompt and get a streaming `FakeArm` where it would open a serial port."""
+    arms: list[FakeArm] = []
+
+    def fake_serial(port: str) -> FakeArm:
+        assert port == "COM3"
+        arms.append(streaming(FakeArm(pose_interval_s=0.05)))
+        return arms[-1]
+
+    monkeypatch.setattr(hardware_check_move, "SerialTransport", fake_serial)
+    monkeypatch.setattr(hardware_check_move, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(hardware_check_move, "LISTEN_S", 0.2)
+    monkeypatch.setattr(hardware_check_move, "SETTLE_S", 0.2)
+    monkeypatch.setattr(sys, "argv", ["hardware_check_move.py", "--port", "COM3"])
+
+    def typed(prompt: str) -> str:
+        return answer
+
+    monkeypatch.setattr("builtins.input", typed)
+    return arms
+
+
+def test_main_opens_no_port_unless_the_operator_types_yes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arms = open_fake_port(monkeypatch, tmp_path, "no")
+    hardware_check_move.main()
+    assert capsys.readouterr().out.splitlines()[-1] == "Stopped. The port was not opened."
+    assert (arms, list(tmp_path.iterdir())) == ([], [])
+
+
+def test_main_after_yes_runs_both_stages_and_closes_the_port(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arms = open_fake_port(monkeypatch, tmp_path, "yes")
+    hardware_check_move.main()
+    [log] = tmp_path.iterdir()
+    assert summary(capsys.readouterr().out)[3] == "  Did servo 5 return to its start? yes"
+    assert (arms[0].received[-2:], arms[0].closed) == ([move(5, 2067), move(5, 2047)], True)
+    assert re.fullmatch(r"hardware-check-move-\d{8}-\d{6}\.txt", log.name)

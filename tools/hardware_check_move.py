@@ -1,0 +1,253 @@
+"""The hold and first-move hardware check. It holds the arm still, then turns the wrist about 2 degrees and back.
+
+Read docs/hardware-checks.md first, then run it at the arm:
+
+    uv run python tools/hardware_check_move.py --port COM3
+"""
+
+import argparse
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+
+from hardware_check_read import ALLOWED, LOG_DIR
+
+from odd_nexarm.protocol import (
+    Command,
+    FactoryReset,
+    Frame,
+    MoveServo,
+    PerServo,
+    Pose,
+    Safety,
+    SetTorque,
+    decode_command,
+)
+from odd_nexarm.safety import HOLD_ACCELERATION, HOLD_SPEED, Refused, SafeArm
+from odd_nexarm.transport import RecordingTransport, SerialTransport, Transport
+
+LISTEN_S = 1.0
+SETTLE_S = 1.5
+TOLERANCE = 3
+"""How many counts a servo may read away from where it should be and still pass."""
+WRIST_ROLL = 5
+NUDGE = 20
+SPEED = 100
+ACCELERATION = 20
+
+GUARD_REACH = 25
+GUARD_MAX_SPEED = 200
+GUARD_MAX_ACCELERATION = 50
+
+INTRO = """\
+Hold and first-move hardware check on {port}.
+
+Stage 1 opens the port with DTR and RTS off and listens {listen_s} s for the arm's pose. Then it sends a hold,
+which tells every servo to stay at the count it reports, and listens {settle_s} s to see that nothing moved.
+Then it tries three commands the safety layer must refuse, and checks that none of them was sent.
+
+Stage 2 runs only if stage 1 passes, and asks you first. It turns servo 5, the wrist roll, {nudge} counts
+(about 2 degrees) and back.
+
+Every byte sent and received is saved under logs/. Keep a hand near the power plug.
+"""
+
+STAGE_2 = """\
+Stage 2 moves servo 5, the wrist roll, from {current} to {target} at speed {speed} and acceleration {acceleration}.
+That twists the gripper about 2 degrees. It waits {settle_s} s, then moves servo 5 back to {start} the same way
+and waits {settle_s} s more. No other servo gets a command.
+"""
+
+
+class MoveGuard(Transport):
+    """Passes a write on only if it is one whole frame this check may send. It does not trust `SafeArm`.
+
+    That is a read command from the read check's list, or a `MoveServo` to within `GUARD_REACH` counts of that
+    servo's count in `start`, at speed at most `GUARD_MAX_SPEED` and acceleration at most `GUARD_MAX_ACCELERATION`.
+    Until `start` is set, no move passes.
+    """
+
+    def __init__(self, inner: Transport) -> None:
+        self._inner = inner
+        self.start: PerServo[int] | None = None
+
+    def write(self, data: bytes) -> None:
+        command = decode_command(data)
+        if not self._allows(command):
+            raise PermissionError(f"refusing to send {command}, which this check never sends")
+        self._inner.write(data)
+
+    def read(self) -> bytes:
+        return self._inner.read()
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def _allows(self, command: Command | Frame) -> bool:
+        if isinstance(command, MoveServo):
+            return (
+                self.start is not None
+                and abs(command.position - self.start[command.servo - 1]) <= GUARD_REACH
+                and command.speed <= GUARD_MAX_SPEED
+                and command.acceleration <= GUARD_MAX_ACCELERATION
+            )
+        return isinstance(command, ALLOWED) and command.safety is Safety.READ
+
+
+class NoPose(Exception):
+    pass
+
+
+def listen_for_pose(arm: SafeArm, seconds: float) -> PerServo[int]:
+    """Listen for `seconds` and return the counts in the newest pose that arrived. Raises `NoPose` if none did."""
+    poses = [item for item in arm.listen(seconds) if isinstance(item, Pose)]
+    if not poses:
+        raise NoPose(f"No pose arrived in {seconds} s, so the check cannot see where the arm is")
+    return poses[-1].positions
+
+
+def row(label: str, values: tuple[int, ...]) -> str:
+    return f"  {label:<12}" + "".join(f"{value:6d}" for value in values)
+
+
+def answer(yes: bool, no_because: str) -> str:
+    return "yes" if yes else f"no ({no_because})"
+
+
+def written(recording: RecordingTransport) -> int:
+    """How many writes the recording holds, counting failed ones."""
+    return sum(label != "rx" for _, label, _ in recording.entries)
+
+
+def stage_1(
+    arm: SafeArm, guard: MoveGuard, recording: RecordingTransport, listen_s: float, settle_s: float
+) -> tuple[PerServo[int], PerServo[int], bool]:
+    """Hold, then try three commands that must be refused. Returns the start counts, the counts after the hold,
+    and whether the hold kept every servo within `TOLERANCE`."""
+    print("Stage 1. Hold.")
+    print(f"Listening {listen_s} s before sending anything.")
+    start = listen_for_pose(arm, listen_s)
+    guard.start = start
+    print(row("Servo", (1, 2, 3, 4, 5, 6)))
+    print(row("Start", start))
+
+    print(f"Sending a hold, every servo to its start count at speed {HOLD_SPEED} and acceleration {HOLD_ACCELERATION}.")
+    arm.hold()
+    print(f"Listening {settle_s} s.")
+    held = listen_for_pose(arm, settle_s)
+    drift = tuple(now - then for now, then in zip(held, start, strict=True))
+    print(row("After hold", held))
+    print(row("Drift", drift))
+    still = all(abs(each) <= TOLERANCE for each in drift)
+
+    print("Trying three commands the safety layer must refuse.")
+    before = written(recording)
+    too_far = MoveServo(servo=WRIST_ROLL, acceleration=ACCELERATION, position=held[WRIST_ROLL - 1] + 500, speed=SPEED)
+    for command in (too_far, FactoryReset(), SetTorque(on=False)):
+        try:
+            arm.send(command)
+        except Refused as refusal:
+            print(f"  Refused {command}, because {refusal}.")
+    if written(recording) != before:
+        raise RuntimeError("bytes were written for a command the safety layer should have refused")
+    print("  Nothing was written for them.")
+    return start, held, still
+
+
+def stage_2(arm: SafeArm, start: PerServo[int], held: PerServo[int], settle_s: float) -> tuple[str, str, str]:
+    """Turn the wrist `NUDGE` counts and back. Returns the answers to the last three summary questions."""
+    back = start[WRIST_ROLL - 1]
+    target = held[WRIST_ROLL - 1] + NUDGE
+    print("Stage 2. Tiny move.")
+    arm.send(MoveServo(servo=WRIST_ROLL, acceleration=ACCELERATION, position=target, speed=SPEED))
+    print(f"Listening {settle_s} s.")
+    moved = listen_for_pose(arm, settle_s)
+    print(row("After move", moved))
+    print(f"  Servo 5 reads {moved[WRIST_ROLL - 1]}. The target was {target}.")
+    arrived = abs(moved[WRIST_ROLL - 1] - target) <= TOLERANCE
+    strays = [
+        f"servo {servo} moved {now - then:+d}"
+        for servo, (now, then) in enumerate(zip(moved, start, strict=True), start=1)
+        if servo != WRIST_ROLL and abs(now - then) > TOLERANCE
+    ]
+
+    arm.send(MoveServo(servo=WRIST_ROLL, acceleration=ACCELERATION, position=back, speed=SPEED))
+    print(f"Listening {settle_s} s.")
+    after = listen_for_pose(arm, settle_s)
+    print(row("After return", after))
+    print(f"  Servo 5 reads {after[WRIST_ROLL - 1]}. Its start was {back}.")
+    home = abs(after[WRIST_ROLL - 1] - back) <= TOLERANCE
+
+    print("Stage 2 passed." if arrived and not strays and home else "Stage 2 did not pass.")
+    left = abs(moved[WRIST_ROLL - 1] - back) > TOLERANCE
+    return (
+        answer(arrived, f"servo 5 read {moved[WRIST_ROLL - 1]}, the target was {target}"),
+        answer(not strays, ", ".join(strays)),
+        answer(home, f"servo 5 read {after[WRIST_ROLL - 1]}, its start was {back}")
+        if left
+        else "not shown (servo 5 never left its start)",
+    )
+
+
+def run_check(
+    transport: Transport,
+    log_path: Path,
+    prompt: Callable[[str], str],
+    listen_s: float = LISTEN_S,
+    settle_s: float = SETTLE_S,
+) -> None:
+    """Run both stages over `transport`, asking `prompt` before stage 2, and save the byte log to `log_path`.
+    Closing `transport` is the caller's job."""
+    recording = RecordingTransport(transport)
+    guard = MoveGuard(recording)
+    arm = SafeArm(guard)
+    try:
+        start, held, still = stage_1(arm, guard, recording, listen_s, settle_s)
+        reached = others = returned = "not run (stage 1 did not pass)"
+        if still:
+            print("Stage 1 passed.\n")
+            print(
+                STAGE_2.format(
+                    current=held[WRIST_ROLL - 1],
+                    target=held[WRIST_ROLL - 1] + NUDGE,
+                    start=start[WRIST_ROLL - 1],
+                    speed=SPEED,
+                    acceleration=ACCELERATION,
+                    settle_s=settle_s,
+                )
+            )
+            if prompt("Type yes to go on: ").strip() == "yes":
+                reached, others, returned = stage_2(arm, start, held, settle_s)
+            else:
+                print("Stopped before stage 2. Nothing more was sent.")
+                reached = others = returned = "not run (you stopped before stage 2)"
+        else:
+            print("Stage 1 did not pass, so stage 2 does not run.")
+        print("\nSummary")
+        print("  Did the hold keep the arm still?", answer(still, "a servo drifted more than 3 counts"))
+        print("  Did servo writes reach the servo?", reached)
+        print("  Did the other servos stay still?", others)
+        print("  Did servo 5 return to its start?", returned)
+    except NoPose as error:
+        print(f"{error}. Stopped. Nothing more was sent.")
+    finally:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(recording.log_text(), encoding="utf-8")
+        print(f"\nSaved every byte sent and received to {log_path}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Hold and first-move hardware check. See docs/hardware-checks.md.")
+    parser.add_argument("--port", required=True, help="the arm's serial port, such as COM3")
+    port: str = parser.parse_args().port
+    print(INTRO.format(port=port, listen_s=LISTEN_S, settle_s=SETTLE_S, nudge=NUDGE))
+    if input("Type yes to go on: ").strip() != "yes":
+        print("Stopped. The port was not opened.")
+        return
+    log_path = LOG_DIR / f"hardware-check-move-{datetime.now():%Y%m%d-%H%M%S}.txt"
+    with SerialTransport(port) as transport:
+        run_check(transport, log_path, input)
+
+
+if __name__ == "__main__":
+    main()
