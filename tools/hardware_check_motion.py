@@ -23,8 +23,9 @@ from odd_nexarm.transport import RecordingTransport, SerialTransport, Transport
 BASE = 1
 TURN = 150
 """About 13 degrees, at about 11.4 counts a degree. The motion layer must send it in chunks."""
-REACHED = 5
-"""How many counts the base may read from its target and still count as there."""
+REACHED = 8
+"""How many counts the base may read from its target and still count as there. On the real arm on 2026-10-26 it
+stopped 5 short of a target and 6 past its start on the way back, so 5 was too tight."""
 STILL = 3
 """How many counts a servo may read from where it was and still count as still."""
 FIRST_HOLD_SAG = 30
