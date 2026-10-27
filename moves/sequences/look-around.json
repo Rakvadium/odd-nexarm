@@ -1,0 +1,4 @@
+[
+  {"pose": "look-left", "duration_s": 2.0, "pause_s": 1.0},
+  {"pose": "rest", "duration_s": 2.0}
+]

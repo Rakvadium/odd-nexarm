@@ -1,0 +1,149 @@
+"""`Mover` against a `FakeArm` whose servos travel at the speed they are sent, as the real ones do."""
+
+import threading
+import time
+
+import pytest
+
+from odd_nexarm.fake_arm import FakeArm
+from odd_nexarm.motion import Mover, Step
+from odd_nexarm.protocol import MoveServo
+from odd_nexarm.safety import Refused, SafeArm
+
+MEASURED = [2029, 2078, 2032, 2113, 2047, 2048]
+"""The counts the real arm reported on 2026-10-26."""
+REST = (2029, 2078, 2032, 2113, 2048, 2048)
+
+
+def move(servo: int, position: int, *, speed: int = 100, acceleration: int = 20) -> MoveServo:
+    return MoveServo(servo=servo, acceleration=acceleration, position=position, speed=speed)
+
+
+def travelling(positions: list[int] = MEASURED) -> tuple[FakeArm, SafeArm, Mover]:
+    arm = FakeArm(pose_interval_s=0.05, speed_scale=1.0)
+    arm.positions = list(positions)
+    safe = SafeArm(arm)
+    return arm, safe, Mover(safe)
+
+
+def test_a_150_count_move_goes_out_in_three_chunks_that_take_the_whole_time() -> None:
+    arm, _, mover = travelling()
+    started = time.monotonic()
+    finished = mover.move((2179, None, None, None, None, None), 0.6)
+    took = time.monotonic() - started
+    assert (finished, arm.received, arm.positions) == (
+        True,
+        [move(1, 2079, speed=250), move(1, 2129, speed=250), move(1, 2179, speed=250)],
+        [2179, *MEASURED[1:]],
+    )
+    assert 0.6 <= took < 1.0
+
+
+def test_servos_that_move_different_distances_end_each_chunk_together() -> None:
+    arm, _, mover = travelling()
+    assert mover.move((2179, 2078, None, None, 2097, None), 0.6)
+    assert arm.received == [
+        move(1, 2079, speed=250),
+        move(5, 2064, speed=83),
+        move(1, 2129, speed=250),
+        move(5, 2080, speed=83),
+        move(1, 2179, speed=250),
+        move(5, 2097, speed=83),
+    ]
+
+
+def test_a_move_starts_from_a_sagged_servos_goal_and_where_gives_the_goal_not_the_reading() -> None:
+    arm, safe, mover = travelling()
+    arm.sag[2] = 17
+    safe.hold()
+    safe.listen(0.3)
+    assert mover.move((None, None, 1932, None, None, None), 0.4)
+    assert (arm.received[6:], arm.positions[2], mover.where()) == (
+        [move(3, 1982, speed=250), move(3, 1932, speed=250)],
+        1915,
+        (2029, 2078, 1932, 2113, 2047, 2048),
+    )
+
+
+def test_a_target_outside_a_safe_range_is_refused_before_anything_is_sent() -> None:
+    arm, _, mover = travelling()
+    with pytest.raises(Refused) as raised:
+        mover.move((300, None, None, None, None, None), 1.0)
+    assert (str(raised.value), arm.received) == ("servo 1 target 300 is outside its safe range 341..3755", [])
+
+
+def test_stop_from_another_thread_holds_the_arm_partway_and_sends_no_more_chunks() -> None:
+    arm, _, mover = travelling()
+    threading.Timer(0.3, mover.stop).start()
+    started = time.monotonic()
+    finished = mover.move((2179, None, None, None, None, None), 1.5)
+    took = time.monotonic() - started
+    time.sleep(0.3)
+    arm.read()
+    assert (finished, arm.received, arm.positions[0]) == (
+        False,
+        [
+            move(1, 2079),
+            move(1, 2079),
+            move(2, 2078),
+            move(3, 2032),
+            move(4, 2113),
+            move(5, 2047),
+            move(6, 2048),
+        ],
+        2079,
+    )
+    assert took < 0.5
+
+
+def test_a_servo_that_never_gets_close_is_waited_for_then_the_next_step_is_refused() -> None:
+    arm, _, mover = travelling()
+    arm.sag[0] = 70
+    started = time.monotonic()
+    with pytest.raises(Refused) as raised:
+        mover.move((2179, None, None, None, None, None), 0.6)
+    took = time.monotonic() - started
+    assert (str(raised.value), arm.received) == (
+        "servo 1 target 2129 is 120 counts from its current 2009, over the step limit of 100",
+        [move(1, 2079, speed=250)],
+    )
+    assert took >= 1.2
+
+
+def test_a_second_move_while_one_runs_raises_and_sends_nothing() -> None:
+    arm, _, mover = travelling()
+    first = threading.Thread(target=mover.move, args=((2179, None, None, None, None, None), 1.0))
+    first.start()
+    time.sleep(0.1)
+    with pytest.raises(RuntimeError) as raised:
+        mover.move((None, None, None, None, 2097, None), 0.5)
+    mover.stop()
+    first.join()
+    assert str(raised.value) == "another move is running, so this one did not start"
+    assert [command.servo for command in arm.received if isinstance(command, MoveServo)] == [1, 1, 2, 3, 4, 5, 6]
+
+
+def test_play_moves_through_each_step_and_pauses_between() -> None:
+    arm, _, mover = travelling(list(REST))
+    look_left = (2179, 2078, 2032, 2113, 2048, 2048)
+    started = time.monotonic()
+    finished = mover.play([Step(look_left, 0.4, pause_s=0.2), Step(REST, 0.4)])
+    took = time.monotonic() - started
+    assert (finished, arm.received, arm.positions) == (
+        True,
+        [
+            move(1, 2079, speed=375),
+            move(1, 2129, speed=375),
+            move(1, 2179, speed=375),
+            move(1, 2129, speed=375),
+            move(1, 2079, speed=375),
+            move(1, 2029, speed=375),
+        ],
+        list(REST),
+    )
+    assert 1.0 <= took < 1.5
+
+
+def test_a_move_to_where_the_arm_already_is_sends_nothing() -> None:
+    arm, _, mover = travelling()
+    assert (mover.move((2029, 2078, 2032, 2113, 2047, 2048), 1.0), arm.received) == (True, [])
