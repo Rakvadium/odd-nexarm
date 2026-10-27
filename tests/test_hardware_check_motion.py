@@ -103,14 +103,14 @@ def test_every_answer_is_yes_on_an_arm_whose_elbow_sags_17_counts(
     assert (tmp_path / "motion.txt").read_text().count(" tx ") == len(arm.received)
 
 
-def test_writes_that_never_reach_a_servo_are_stopped_by_the_guard_after_the_safety_layer_allows_them(
+def test_writes_that_never_reach_a_servo_are_refused_once_the_servo_reads_over_60_from_its_goal(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     arm = travelling(NoServoBus(pose_interval_s=0.05), elbow_sag=0)
     printed = run(arm, tmp_path, capsys)
     assert (
-        "This check's own guard stopped a write the safety layer allowed, refusing to send "
-        "MoveServo(servo=1, acceleration=20, position=2129, speed=150), which this check never sends. Stopped.\n"
+        "The safety layer refused a command, because servo 1 target 2179 is 150 counts from its current 2029, "
+        "over the step limit of 100. Stopped. Nothing more was sent.\n"
     ) in printed
     assert summary(printed)[1:] == [
         "  Did the turn go out in chunks? not run (the check stopped before it)",
@@ -120,7 +120,7 @@ def test_writes_that_never_reach_a_servo_are_stopped_by_the_guard_after_the_safe
         "  Did the base stay still after the stop? not run (the check stopped before it)",
         "  Did the other servos stay still? not run (the check stopped before it)",
     ]
-    assert sent(arm) == [*HOLD, (1, 2079)]
+    assert sent(arm) == [*HOLD, (1, 2079), (1, 2129)]
 
 
 def test_a_servo_that_settles_more_than_30_on_the_hold_stops_the_check_before_any_turn(
@@ -140,8 +140,8 @@ def test_a_servo_that_settles_more_than_30_on_the_hold_stops_the_check_before_an
     [
         (2179, move(1, 2189), True),
         (2179, move(1, 2190), False),
-        (2029, move(1, 2119), True),
-        (2029, move(1, 2120), False),
+        (2029, move(1, 2154), True),
+        (2029, move(1, 2155), False),
         (2029, move(2, 2111), True),
         (2029, move(2, 2112), False),
         (2029, move(1, 2049, speed=200), True),
@@ -153,8 +153,8 @@ def test_a_servo_that_settles_more_than_30_on_the_hold_stops_the_check_before_an
     ids=[
         "base 160 from start",
         "base 161 from start",
-        "step of 90",
-        "step of 91",
+        "step of 125",
+        "step of 126",
         "shoulder 33 from start",
         "shoulder 34 from start",
         "speed 200",

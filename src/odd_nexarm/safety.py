@@ -27,8 +27,10 @@ from odd_nexarm.transport import Transport
 
 HOLD_SPEED = 100
 HOLD_ACCELERATION = 20
-HOLD_SETTLED_COUNTS = 40
-"""The real arm's elbow rested 18 counts short of its goal, so a servo this close to its last goal is holding it."""
+SETTLED_COUNTS = 60
+"""A servo that reads this close to its last goal is resting at that goal. A loaded servo rests short of its goal,
+and on the real arm the elbow rested up to 41 counts short after lifting. 60 leaves room over that.
+See "What the web server run measured" in docs/protocol.md."""
 
 
 @dataclass(frozen=True)
@@ -45,7 +47,8 @@ class Limits:
     )
     """Lowest and highest count for servos 1 to 6, the app's slider safe ranges from docs/protocol.md."""
     max_step_counts: int = 100
-    """How far one move may take a servo from where the newest pose says it is."""
+    """How far one move may take a servo's goal from where the servo rests, as `settled_goal` gives it. A servo
+    resting short of its goal may travel up to this plus `SETTLED_COUNTS` from what it reads."""
     max_speed: int = 400
     max_acceleration: int = 50
     max_pose_age_s: float = 0.5
@@ -59,10 +62,25 @@ class Refused(Exception):
     """The safety layer would not send a command. The message says why."""
 
 
-def refusal(command: Command, limits: Limits, pose: SeenPose | None, now: float) -> str | None:
+def settled_goal(goal: int | None, reading: int) -> int:
+    """Where a servo is, as a goal to send it: `goal`, the last one sent to it, if it reads within `SETTLED_COUNTS`
+    of it, else `reading`.
+
+    A loaded servo rests short of its goal, and that gap holds its weight. Sending its reading back as a goal would
+    let it sag by the gap again. A servo further away, or never sent a goal, is wherever it reads.
+    """
+    if goal is not None and abs(goal - reading) <= SETTLED_COUNTS:
+        return goal
+    return reading
+
+
+def refusal(
+    command: Command, limits: Limits, pose: SeenPose | None, goals: Mapping[int, int], now: float
+) -> str | None:
     """Why `command` must not be sent, or None when it may be.
 
-    `pose` is the newest pose and when it arrived, and `now` is `time.monotonic()`.
+    `pose` is the newest pose and when it arrived, `goals` the last position sent to each servo, and `now` is
+    `time.monotonic()`.
     """
     name = type(command).__name__
     if command.safety is Safety.READ:
@@ -71,7 +89,7 @@ def refusal(command: Command, limits: Limits, pose: SeenPose | None, now: float)
         return f"{name} has safety class {command.safety}, and the safety layer never sends one"
     match command:
         case MoveServo():
-            return _move_refusal(command, limits, pose, now)
+            return _move_refusal(command, limits, pose, goals, now)
         case SetTorque(on=True) | SetServoTorque(on=True) | StopActionGroup():
             return None
         case SetTorque() | SetServoTorque():
@@ -80,7 +98,9 @@ def refusal(command: Command, limits: Limits, pose: SeenPose | None, now: float)
             return f"{name} has no safety rule yet"
 
 
-def _move_refusal(move: MoveServo, limits: Limits, pose: SeenPose | None, now: float) -> str | None:
+def _move_refusal(
+    move: MoveServo, limits: Limits, pose: SeenPose | None, goals: Mapping[int, int], now: float
+) -> str | None:
     servo = move.servo
     low, high = limits.ranges[servo - 1]
     if not low <= move.position <= high:
@@ -93,7 +113,7 @@ def _move_refusal(move: MoveServo, limits: Limits, pose: SeenPose | None, now: f
         return f"no pose has arrived, so servo {servo}'s position is unknown"
     if now - pose.at > limits.max_pose_age_s:
         return f"the newest pose is older than {limits.max_pose_age_s:g} s, so servo {servo}'s position is unknown"
-    current = pose.pose.positions[servo - 1]
+    current = settled_goal(goals.get(servo), pose.pose.positions[servo - 1])
     step = abs(move.position - current)
     if step > limits.max_step_counts:
         return (
@@ -153,10 +173,10 @@ class SafeArm:
     def hold(self) -> None:
         """Stop the arm where it is, with a `MoveServo` to every servo, which replaces any goal it was moving toward.
 
-        A servo within `HOLD_SETTLED_COUNTS` of the last goal sent to it gets that goal again. Otherwise it gets its
-        position in the newest pose. A loaded servo rests a little short of its goal, and that gap is what holds
-        its weight, so a hold to the position it reports would let it sag by the gap again. On the real arm each
-        such hold dropped the elbow about 17 counts. See "What the hold check measured" in docs/protocol.md.
+        Each servo gets its `settled_goal`: its last goal if it reads within `SETTLED_COUNTS` of it, else its
+        position in the newest pose. A hold to the position a loaded servo reports would let it sag by its gap
+        again. On the real arm each such hold dropped the elbow about 17 counts. See "What the hold check measured"
+        in docs/protocol.md.
 
         A servo still moving toward its last goal and already this close to it finishes the move.
 
@@ -170,7 +190,7 @@ class SafeArm:
             MoveServo(
                 servo=servo,
                 acceleration=HOLD_ACCELERATION,
-                position=self._hold_target(servo, position),
+                position=settled_goal(self._goals.get(servo), position),
                 speed=HOLD_SPEED,
             )
             for servo, position in enumerate(pose.pose.positions, start=1)
@@ -181,13 +201,7 @@ class SafeArm:
             self._client.send(move)
             self._goals[move.servo] = move.position
 
-    def _hold_target(self, servo: int, position: int) -> int:
-        goal = self._goals.get(servo)
-        if goal is not None and abs(goal - position) <= HOLD_SETTLED_COUNTS:
-            return goal
-        return position
-
     def _check(self, command: Command) -> None:
-        reason = refusal(command, self.limits, self._client.last_pose, time.monotonic())
+        reason = refusal(command, self.limits, self._client.last_pose, self._goals, time.monotonic())
         if reason is not None:
             raise Refused(reason)

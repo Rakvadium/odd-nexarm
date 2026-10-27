@@ -9,9 +9,9 @@ import threading
 import time
 
 from odd_nexarm.protocol import MoveServo, PerServo
-from odd_nexarm.safety import Refused, SafeArm
+from odd_nexarm.safety import SETTLED_COUNTS, Refused, SafeArm
 
-from .plan import AT_GOAL_COUNTS, Step, Target, here, out_of_range, plan
+from .plan import Step, Target, here, out_of_range, plan
 
 POLL_S = 0.02
 SETTLE_TIMEOUT_S = 1.0
@@ -83,8 +83,8 @@ class Mover:
         return True
 
     def _wait(self, seconds: float, chunk: list[MoveServo] | None = None) -> bool:
-        """Read the arm until `seconds` have passed and every servo in `chunk` is at its goal, or until
-        `SETTLE_TIMEOUT_S` after that. False if `stop` was called first."""
+        """Read the arm until `seconds` have passed and every servo in `chunk` reads within `SETTLED_COUNTS` of its
+        goal, or until `SETTLE_TIMEOUT_S` after that. False if `stop` was called first."""
         started = time.monotonic()
         while not self._stop.is_set():
             self._arm.poll()
@@ -99,4 +99,4 @@ class Mover:
         if pose is None:
             return False
         positions = pose.pose.positions
-        return all(abs(positions[move.servo - 1] - move.position) <= AT_GOAL_COUNTS for move in chunk)
+        return all(abs(positions[move.servo - 1] - move.position) <= SETTLED_COUNTS for move in chunk)
