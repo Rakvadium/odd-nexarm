@@ -32,7 +32,7 @@ BAD_FRAME = bytes.fromhex("FF FF FF 04 02 E8 1C 00")
 
 
 def reply_to(command: Command) -> bytes:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     arm.write(encode(command))
     return arm.read()
 
@@ -44,7 +44,7 @@ class Chatty(FakeArm):
     """Sends `ahead` and `behind` in the same read as its reply to `command`, before and after it."""
 
     def __init__(self, command: Command, *, ahead: bytes = b"", behind: bytes = b"") -> None:
-        super().__init__()
+        super().__init__(pose_interval_s=None)
         self._command = command
         self._ahead = ahead
         self._behind = behind
@@ -62,7 +62,7 @@ class Slow(FakeArm):
     """Holds back its reply to `command` until just after the check's ask for it has given up."""
 
     def __init__(self, command: Command) -> None:
-        super().__init__()
+        super().__init__(pose_interval_s=None)
         self._command = command
         self._held = b""
         self._release_at = 0.0
@@ -108,7 +108,8 @@ def summary(arm: FakeArm, tmp_path: Path, capsys: pytest.CaptureFixture[str], li
 def test_check_reports_boot_text_as_a_reset_and_logs_every_byte(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
+    arm.offsets = [18, 0, -27, 7, -16, -35]
     arm.emit(BOOT_TEXT)
     log = tmp_path / "logs" / "check.txt"
     run_check(arm, log, listen_s=0.05)
@@ -126,12 +127,19 @@ Asking, one at a time.
   ReadJointPositions(): JointPositions(positions=(2048, 2048, 2048, 2048, 2048, 2048), angles=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
   ReadPose(): Pose(x=200, y=0, z=200, pitch=0.0, roll=0, claw=0, positions=(2048, 2048, 2048, 2048, 2048, 2048))
   ReadServoPosition(servo=1): ServoPosition(servo=1, position=2048)
+  ReadServoOffset(servo=1): ServoOffset(servo=1, offset=18)
+  ReadServoOffset(servo=2): ServoOffset(servo=2, offset=0)
+  ReadServoOffset(servo=3): ServoOffset(servo=3, offset=-27)
+  ReadServoOffset(servo=4): ServoOffset(servo=4, offset=7)
+  ReadServoOffset(servo=5): ServoOffset(servo=5, offset=-16)
+  ReadServoOffset(servo=6): ServoOffset(servo=6, offset=-35)
 Unmatched while asking: 0
 
 Listening for 0.05 s more, sending nothing.
   0 items arrived unrequested.
 
 Joint counts: 2048 2048 2048 2048 2048 2048
+Zero offsets: 18 0 -27 7 -16 -35
 
 Summary
   1. Did opening the port reset the board? yes
@@ -154,13 +162,25 @@ Saved every byte sent and received to {log}
         "rx  FF FF FF 1A 0B C8 00 00 00 C8 00 00 00 00 00 00 00 00 08 00 08 00 08 00 08 00 08 00 08 1B",
         "tx  FF FF 01 04 02 38 02 BE",
         "rx  FF FF 01 04 00 00 08 F2",
+        "tx  FF FF FF 03 3A 01 C2",
+        "rx  FF FF FF 05 3A 01 12 00 AE",
+        "tx  FF FF FF 03 3A 02 C1",
+        "rx  FF FF FF 05 3A 02 00 00 BF",
+        "tx  FF FF FF 03 3A 03 C0",
+        "rx  FF FF FF 05 3A 03 E5 FF DA",
+        "tx  FF FF FF 03 3A 04 BF",
+        "rx  FF FF FF 05 3A 04 07 00 B6",
+        "tx  FF FF FF 03 3A 05 BE",
+        "rx  FF FF FF 05 3A 05 F0 FF CD",
+        "tx  FF FF FF 03 3A 06 BD",
+        "rx  FF FF FF 05 3A 06 DD FF DF",
     ]
 
 
 def test_check_reports_a_quiet_open_and_a_servo_read_that_times_out(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    arm = NoServoBus()
+    arm = NoServoBus(pose_interval_s=None)
     arm.positions = [2048, 2088, 1198, 1238, 2048, 2048]
     log = tmp_path / "check.txt"
     run_check(arm, log, listen_s=0.05)
@@ -176,6 +196,12 @@ Asking, one at a time.
   ReadJointPositions(): JointPositions(positions=(2048, 2088, 1198, 1238, 2048, 2048), angles=(0.0, 3.5, -74.7, -71.2, 0.0, 0.0))
   ReadPose(): Pose(x=200, y=0, z=200, pitch=0.0, roll=0, claw=0, positions=(2048, 2088, 1198, 1238, 2048, 2048))
   ReadServoPosition(servo=1): no reply within 0.5 s
+  ReadServoOffset(servo=1): ServoOffset(servo=1, offset=0)
+  ReadServoOffset(servo=2): ServoOffset(servo=2, offset=0)
+  ReadServoOffset(servo=3): ServoOffset(servo=3, offset=0)
+  ReadServoOffset(servo=4): ServoOffset(servo=4, offset=0)
+  ReadServoOffset(servo=5): ServoOffset(servo=5, offset=0)
+  ReadServoOffset(servo=6): ServoOffset(servo=6, offset=0)
 Unmatched while asking: 1
   1 TextLine
   text: no servo bus
@@ -184,6 +210,7 @@ Listening for 0.05 s more, sending nothing.
   0 items arrived unrequested.
 
 Joint counts: 2048 2088 1198 1238 2048 2048
+Zero offsets: 0 0 0 0 0 0
 
 Summary
   1. Did opening the port reset the board? no
@@ -194,10 +221,11 @@ Summary
 Saved every byte sent and received to {log}
 """
     )
-    assert lines_without_times(log)[-3:] == [
+    assert lines_without_times(log)[7:11] == [
         "rx  FF FF FF 1A 0B C8 00 00 00 C8 00 00 00 00 00 00 00 00 08 28 08 AE 04 D6 04 00 08 00 08 77",
         "tx  FF FF 01 04 02 38 02 BE",
         "rx  6E 6F 20 73 65 72 76 6F 20 62 75 73 0A",
+        "tx  FF FF FF 03 3A 01 C2",
     ]
 
 
@@ -211,7 +239,7 @@ Saved every byte sent and received to {log}
     ],
 )
 def test_read_only_transport_refuses_every_command_but_the_checks_reads(command: Command) -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     client = ArmClient(ReadOnlyTransport(arm))
     with pytest.raises(PermissionError) as raised:
         client.send(command)
@@ -227,7 +255,7 @@ def open_fake_port(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answer: str)
 
     def fake_serial(port: str) -> FakeArm:
         ports.append(port)
-        arms.append(FakeArm())
+        arms.append(FakeArm(pose_interval_s=None))
         return arms[-1]
 
     monkeypatch.setattr(hardware_check_read, "SerialTransport", fake_serial)
@@ -264,7 +292,7 @@ def test_main_after_yes_checks_the_named_port_and_closes_it(monkeypatch: pytest.
 
 
 def test_a_pose_queued_before_the_check_was_sent_unasked(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     arm.emit(POSE_FRAME)
     assert summary(arm, tmp_path, capsys)[1] == "  3. Does the arm send pose frames on its own? yes"
 
@@ -281,7 +309,7 @@ def test_a_pose_queued_before_the_check_was_sent_unasked(tmp_path: Path, capsys:
 def test_poses_alone_before_sending_mean_the_board_was_already_running(
     before: bytes, answer: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     arm.emit(before)
     assert summary(arm, tmp_path, capsys)[0] == f"  1. Did opening the port reset the board? {answer}"
 
@@ -323,7 +351,7 @@ def test_a_bad_frame_ahead_of_over_a_hundred_text_lines_still_counts(
 
 
 def test_a_bad_frame_before_anything_was_sent_still_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     arm.emit(BAD_FRAME)
     assert summary(arm, tmp_path, capsys)[3] == (
         "  5. Do the arm's replies carry a correct checksum? unclear "

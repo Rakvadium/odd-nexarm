@@ -1,5 +1,7 @@
 """`FakeArm`, driven with `encode` and read back with `ReplyReader`, the way later layers will use it."""
 
+import time
+
 import pytest
 
 from odd_nexarm.fake_arm import FakeArm
@@ -32,7 +34,7 @@ def send(arm: FakeArm, *commands: Command) -> list[Inbound]:
 
 
 def test_servo_move_shows_in_joint_positions_and_a_pose_move_does_not() -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     move_to = MoveTo(pitch=0, x=150, y=0, z=150, roll=0, claw=0, time_ms=1000)
     move_servo = MoveServo(servo=2, acceleration=100, position=3000, speed=2000)
     assert send(arm, move_to, move_servo, ReadJointPositions()) == [
@@ -42,7 +44,7 @@ def test_servo_move_shows_in_joint_positions_and_a_pose_move_does_not() -> None:
 
 
 def test_torque_off_is_applied_and_recorded() -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     assert send(arm, SetTorque(on=False), SetServoTorque(servo=3, on=True)) == []
     assert arm.torque == [False, False, True, False, False, False]
     assert arm.received == [SetTorque(on=False), SetServoTorque(servo=3, on=True)]
@@ -50,7 +52,7 @@ def test_torque_off_is_applied_and_recorded() -> None:
 
 @pytest.mark.parametrize("torque_off", [SetServoTorque(servo=1, on=False), SetTorque(on=False)])
 def test_servo_move_with_torque_off_leaves_the_position(torque_off: Command) -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     move_servo = MoveServo(servo=1, acceleration=100, position=3000, speed=2000)
     assert send(arm, torque_off, move_servo, ReadServoPosition(servo=1), ReadJointPositions()) == [
         ServoPosition(servo=1, position=2048),
@@ -60,7 +62,7 @@ def test_servo_move_with_torque_off_leaves_the_position(torque_off: Command) -> 
 
 
 def test_servo_move_after_torque_comes_back_on_moves_it() -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     torque = [SetServoTorque(servo=1, on=False), SetServoTorque(servo=1, on=True)]
     move_servo = MoveServo(servo=1, acceleration=100, position=3000, speed=2000)
     assert send(arm, *torque, move_servo, ReadServoPosition(servo=1), ReadJointPositions()) == [
@@ -70,7 +72,7 @@ def test_servo_move_after_torque_comes_back_on_moves_it() -> None:
 
 
 def test_boot_text_arrives_as_text_lines_before_a_reply() -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     arm.emit(b"rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\nready\n")
     assert send(arm, ReadBattery()) == [
         TextLine("rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)"),
@@ -80,7 +82,7 @@ def test_boot_text_arrives_as_text_lines_before_a_reply() -> None:
 
 
 def test_reply_in_small_chunks_after_a_stray_byte_still_parses() -> None:
-    arm = FakeArm(chunk_size=3)
+    arm = FakeArm(chunk_size=3, pose_interval_s=None)
     arm.emit(b"\xff")
     arm.write(encode(ReadPose()))
     reader = ReplyReader()
@@ -103,13 +105,13 @@ def test_reply_in_small_chunks_after_a_stray_byte_still_parses() -> None:
     ],
 )
 def test_reply_bytes_match_the_layout_in_the_docs(command: Command, reply: str) -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     arm.write(encode(command))
     assert arm.read() == bytes.fromhex(reply)
 
 
 def test_frame_split_across_writes_and_two_frames_in_one_write() -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     torque_off, battery = encode(SetTorque(on=False)), encode(ReadBattery())
     arm.write(torque_off[:4])
     assert arm.received == []
@@ -118,6 +120,28 @@ def test_frame_split_across_writes_and_two_frames_in_one_write() -> None:
 
 
 def test_with_block_closes_the_arm() -> None:
-    with FakeArm() as arm:
+    with FakeArm(pose_interval_s=None) as arm:
         assert arm.closed is False
     assert arm.closed is True
+
+
+def test_streams_its_current_pose_on_the_first_read_and_then_each_interval() -> None:
+    arm = FakeArm(pose_interval_s=0.05)
+    reader = ReplyReader()
+    first = reader.feed(arm.read())
+    too_soon = arm.read()
+    arm.write(encode(MoveServo(servo=6, acceleration=20, position=2000, speed=100)))
+    time.sleep(0.06)
+    assert (first, too_soon, reader.feed(arm.read())) == (
+        [Pose(x=200, y=0, z=200, pitch=0.0, roll=0, claw=0, positions=(2048, 2048, 2048, 2048, 2048, 2048))],
+        b"",
+        [Pose(x=200, y=0, z=200, pitch=0.0, roll=0, claw=0, positions=(2048, 2048, 2048, 2048, 2048, 2000))],
+    )
+
+
+def test_with_no_interval_it_sends_nothing_unasked() -> None:
+    arm = FakeArm(pose_interval_s=None)
+    first = arm.read()
+    time.sleep(0.01)
+    arm.write(encode(ReadBattery()))
+    assert (first, arm.read()) == (b"", bytes.fromhex("FF FF FF 04 02 E8 1C F6"))

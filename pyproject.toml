@@ -31,13 +31,18 @@ extend-select = ["I", "B", "UP", "TID251"]
 "odd_nexarm.protocol.commands".msg = "Import from odd_nexarm.protocol instead."
 "odd_nexarm.protocol.replies".msg = "Import from odd_nexarm.protocol instead."
 "serial".msg = "Only odd_nexarm.transport opens ports. Use SerialTransport, or FakeArm in tests."
+"odd_nexarm.client".msg = "Only the safety layer uses ArmClient. Use SafeArm from odd_nexarm.safety."
 
 [tool.ruff.lint.per-file-ignores]
 "src/odd_nexarm/protocol/*" = ["TID251"]
 "src/odd_nexarm/transport.py" = ["TID251"]
+"src/odd_nexarm/safety.py" = ["TID251"]
+"tools/hardware_check_read.py" = ["TID251"]
+"tests/test_client.py" = ["TID251"]
+"tests/test_hardware_check_read.py" = ["TID251"]
 
 [tool.pyright]
-include = ["src", "tests", "tools/hardware_check_read.py"]
+include = ["src", "tests", "tools/hardware_check_read.py", "tools/hardware_check_move.py"]
 extraPaths = ["src", "tools"]
 typeCheckingMode = "strict"
 

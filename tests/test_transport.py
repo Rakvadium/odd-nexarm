@@ -59,7 +59,7 @@ def test_read_with_nothing_waiting_returns_nothing_promptly() -> None:
 
 
 def test_recording_logs_each_write_and_each_read_that_returned_bytes() -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     with RecordingTransport(arm) as recording:
         recording.write(encode(ReadBattery()))
         assert recording.read() == bytes.fromhex("FF FF FF 04 02 E8 1C F6")
