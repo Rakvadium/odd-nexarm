@@ -27,9 +27,10 @@ from odd_nexarm.transport import Transport
 
 HOLD_SPEED = 100
 HOLD_ACCELERATION = 20
-SETTLED_COUNTS = 60
+SETTLED_COUNTS = 80
 """A servo that reads this close to its last goal is resting at that goal. A loaded servo rests short of its goal,
-and on the real arm the elbow rested up to 41 counts short after lifting. 60 leaves room over that.
+and on the real arm the elbow rested up to 49 counts short after lifting, and lagged further while driven up.
+80 leaves room over that.
 See "What the web server run measured" in docs/protocol.md."""
 
 

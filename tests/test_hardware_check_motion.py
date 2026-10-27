@@ -140,8 +140,8 @@ def test_a_servo_that_settles_more_than_30_on_the_hold_stops_the_check_before_an
     [
         (2179, move(1, 2189), True),
         (2179, move(1, 2190), False),
-        (2029, move(1, 2154), True),
-        (2029, move(1, 2155), False),
+        (2029, move(1, 2174), True),
+        (2029, move(1, 2175), False),
         (2029, move(2, 2111), True),
         (2029, move(2, 2112), False),
         (2029, move(1, 2049, speed=200), True),
@@ -153,8 +153,8 @@ def test_a_servo_that_settles_more_than_30_on_the_hold_stops_the_check_before_an
     ids=[
         "base 160 from start",
         "base 161 from start",
-        "step of 125",
-        "step of 126",
+        "step of 145",
+        "step of 146",
         "shoulder 33 from start",
         "shoulder 34 from start",
         "speed 200",

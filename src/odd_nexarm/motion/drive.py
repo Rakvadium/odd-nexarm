@@ -8,7 +8,7 @@ whose goal reached a new whole count. A step is a few counts, far under the safe
 import math
 
 from odd_nexarm.protocol import MoveServo, PerServo
-from odd_nexarm.safety import Limits
+from odd_nexarm.safety import SETTLED_COUNTS, Limits
 
 from .plan import MIN_SPEED, MOVE_ACCELERATION, per_servo
 
@@ -22,12 +22,15 @@ TICK_S = 0.05
 """How often the goals creep. At `MAX_VELOCITY` a tick moves a goal 15 counts."""
 EDGE_MARGIN = 20
 """How far inside its safe range a driven goal stops, so a held key never drives a servo onto the edge."""
-LAG_LIMIT = 60
+LAG_LIMIT = SETTLED_COUNTS - MAX_VELOCITY * TICK_S - 5
 """A servo that reads more than this behind its goal stops creeping that way until it catches up.
 
+It sits one tick of creep and 5 counts of jitter under `SETTLED_COUNTS`, so a goal never gets further than that from the reading, and the
+hold at the end of a drive re-sends the goal instead of falling back to the reading. On the real arm a lifted elbow
+driven at 100 counts a second lagged past 60, and the hold dropped it back to where it read.
+
 Without it, a servo held back by a load or an obstacle would see its goal run far ahead, then jump there when the
-load lifts. It also keeps every step under the safety limit: the goal stays within 60 counts of the reading, plus one
-tick of creep, so under 100. The real elbow rests about 17 counts short of every goal, well inside this."""
+load lifts. The real elbow rests 8 to 49 counts short of a goal, inside this."""
 SPEED_HEADROOM = 1.2
 """Each move's speed is this much faster than the velocity, so a servo reaches each goal before the next tick's
 goal arrives, instead of falling a little further behind every tick."""
