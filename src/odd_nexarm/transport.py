@@ -4,7 +4,7 @@ See "Transport" in docs/protocol.md.
 """
 
 import time
-from typing import Literal, Protocol, Self
+from typing import Protocol, Self
 
 import serial
 
@@ -67,18 +67,23 @@ class SerialTransport(Transport):
 class RecordingTransport(Transport):
     """Passes everything to `inner` and records every byte that goes either way.
 
-    Each entry in `entries` is seconds since this wrapper was made, `"tx"` or `"rx"`, and the bytes. A read that
-    returns nothing adds no entry.
+    Each entry in `entries` is seconds since this wrapper was made, a label, and the bytes. The label is `"tx"` for
+    a write that returned, `"rx"` for a read, or `"tx failed (<error>)"` for a write that raised, whose bytes may not
+    have left. A read that returns nothing adds no entry.
     """
 
     def __init__(self, inner: Transport) -> None:
         self._inner = inner
         self._start = time.monotonic()
-        self.entries: list[tuple[float, Literal["tx", "rx"], bytes]] = []
+        self.entries: list[tuple[float, str, bytes]] = []
 
     def write(self, data: bytes) -> None:
+        try:
+            self._inner.write(data)
+        except BaseException as error:
+            self.entries.append((time.monotonic() - self._start, f"tx failed ({error!r})", data))
+            raise
         self.entries.append((time.monotonic() - self._start, "tx", data))
-        self._inner.write(data)
 
     def read(self) -> bytes:
         data = self._inner.read()
@@ -90,9 +95,8 @@ class RecordingTransport(Transport):
         self._inner.close()
 
     def log_text(self) -> str:
-        """One line per entry: elapsed milliseconds, direction, then the bytes in hex, such as
+        """One line per entry: elapsed milliseconds, label, then the bytes in hex, such as
         `    12.3 ms  tx  FF FF FF 02 02 FC`."""
         return "".join(
-            f"{seconds * 1000:8.1f} ms  {direction}  {data.hex(' ').upper()}\n"
-            for seconds, direction, data in self.entries
+            f"{seconds * 1000:8.1f} ms  {label}  {data.hex(' ').upper()}\n" for seconds, label, data in self.entries
         )
