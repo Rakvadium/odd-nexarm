@@ -269,6 +269,23 @@ def test_a_pose_queued_before_the_check_was_sent_unasked(tmp_path: Path, capsys:
     assert summary(arm, tmp_path, capsys)[1] == "  3. Does the arm send pose frames on its own? yes"
 
 
+@pytest.mark.parametrize(
+    ("before", "answer"),
+    [
+        (POSE_FRAME * 2, "no"),
+        (POSE_FRAME + BOOT_TEXT, "yes"),
+        (POSE_FRAME + BAD_FRAME, "unclear (items arrived before anything was sent, but none was text or a pose)"),
+    ],
+    ids=["poses", "pose and text", "pose and bad frame"],
+)
+def test_poses_alone_before_sending_mean_the_board_was_already_running(
+    before: bytes, answer: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arm = FakeArm()
+    arm.emit(before)
+    assert summary(arm, tmp_path, capsys)[0] == f"  1. Did opening the port reset the board? {answer}"
+
+
 def test_a_pose_in_the_same_read_as_the_battery_reply_was_sent_unasked(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
