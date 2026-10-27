@@ -1,4 +1,4 @@
-"""The read-only hardware check. It sends five read commands to the real arm and records every byte.
+"""The read-only hardware check. It sends only read commands to the real arm and records every byte.
 
 Read docs/hardware-checks.md first, then run it at the arm:
 
@@ -20,6 +20,7 @@ from odd_nexarm.protocol import (
     ReadFirmwareVersion,
     ReadJointPositions,
     ReadPose,
+    ReadServoOffset,
     ReadServoPosition,
     Reply,
     Safety,
@@ -32,15 +33,15 @@ LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
 LISTEN_S = 2.0
 ASK_TIMEOUT_S = 0.5
 
-ALLOWED = (ReadFirmwareVersion, ReadBattery, ReadJointPositions, ReadPose, ReadServoPosition)
+ALLOWED = (ReadFirmwareVersion, ReadBattery, ReadJointPositions, ReadPose, ReadServoPosition, ReadServoOffset)
 """The only commands this script may send. `Beep` is class read too, but it is audible, so it is not here."""
 
 INTRO = """\
 Read-only hardware check on {port}.
 
-It opens the port with DTR and RTS off, listens for {listen_s} s, then sends five read commands one at a time:
-firmware version, battery, joint positions, pose, and the position of servo 1. Then it listens for {listen_s} s
-more. It sends nothing that moves the arm or changes a setting, and it refuses to send anything else.
+It opens the port with DTR and RTS off, listens for {listen_s} s, then sends read commands one at a time:
+firmware version, battery, joint positions, pose, the position of servo 1, and the zero offsets of servos 1 to 6.
+Then it listens for {listen_s} s more. It sends nothing that moves the arm or changes a setting, and it refuses to send anything else.
 Every byte sent and received is saved under logs/.
 """
 
@@ -118,6 +119,7 @@ def run_check(transport: Transport, log_path: Path, listen_s: float) -> None:
         pose = ask(client, ReadPose(), seen)
         servo_1 = ReadServoPosition(servo=1)
         ask(client, servo_1, seen)
+        offsets = [ask(client, ReadServoOffset(servo=servo), seen) for servo in range(1, 7)]
         unmatched = list(client.unmatched)
         print(f"Unmatched while asking: {len(unmatched)}")
         for name, count in Counter(type(item).__name__ for item in unmatched).items():
@@ -132,6 +134,7 @@ def run_check(transport: Transport, log_path: Path, listen_s: float) -> None:
 
         print()
         print("Joint counts:", " ".join(map(str, joints.positions)) if joints is not None else "no reply")
+        print("Zero offsets:", " ".join("?" if reply is None else str(reply.offset) for reply in offsets))
 
         arm_answered = any(reply is not None for reply in (firmware, battery, joints, pose))
         poses_before_read_pose = sum(isinstance(item, Pose) for item in seen[:read_pose_sent_at])

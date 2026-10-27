@@ -38,7 +38,8 @@ class FakeArm(Transport):
       on is unknown until a hardware check, so the fake leaves the position where it is. `SetServoTorque` and
       `SetTorque` set torque.
     - A read command that has a reply type gets that reply, built from its layout in docs/protocol.md. The pose in
-      a `ReadPose` reply is always `RESET_POSE`. The angles in a `ReadJointPositions` reply are
+      a `ReadPose` reply is always `RESET_POSE`. A `ReadServoOffset` reply carries that servo's entry in
+      `offsets`, which start at 0. The angles in a `ReadJointPositions` reply are
       `(position - 2048) * 360 / 4096` degrees, the app's servo page formula. The real arm sends other angles
       for servos 2 to 4. See "How counts become joint angles" in docs/protocol.md.
     - Everything else is only recorded. That includes `MoveTo` and `MoveBy`, which change no position, because
@@ -59,6 +60,7 @@ class FakeArm(Transport):
     def __init__(self, *, chunk_size: int | None = None, pose_interval_s: float | None = 0.2) -> None:
         self.positions = [2048] * 6
         self.torque = [True] * 6
+        self.offsets = [0] * 6
         self.received: list[Command | Frame] = []
         self.closed = False
         self._chunk_size = chunk_size
@@ -108,7 +110,7 @@ class FakeArm(Transport):
             case ReadPose():
                 self._send_pose()
             case ReadServoOffset(servo=servo):
-                self._reply(58, struct.pack("<Bh", servo, 0))
+                self._reply(58, struct.pack("<Bh", servo, self.offsets[servo - 1]))
             case ReadJointPositions():
                 pairs = [(position, round((position - 2048) * 3600 / 4096)) for position in self.positions]
                 self._reply(65, struct.pack("<12h", *(value for pair in pairs for value in pair)))

@@ -109,6 +109,7 @@ def test_check_reports_boot_text_as_a_reset_and_logs_every_byte(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     arm = FakeArm(pose_interval_s=None)
+    arm.offsets = [18, 0, -27, 7, -16, -35]
     arm.emit(BOOT_TEXT)
     log = tmp_path / "logs" / "check.txt"
     run_check(arm, log, listen_s=0.05)
@@ -126,12 +127,19 @@ Asking, one at a time.
   ReadJointPositions(): JointPositions(positions=(2048, 2048, 2048, 2048, 2048, 2048), angles=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
   ReadPose(): Pose(x=200, y=0, z=200, pitch=0.0, roll=0, claw=0, positions=(2048, 2048, 2048, 2048, 2048, 2048))
   ReadServoPosition(servo=1): ServoPosition(servo=1, position=2048)
+  ReadServoOffset(servo=1): ServoOffset(servo=1, offset=18)
+  ReadServoOffset(servo=2): ServoOffset(servo=2, offset=0)
+  ReadServoOffset(servo=3): ServoOffset(servo=3, offset=-27)
+  ReadServoOffset(servo=4): ServoOffset(servo=4, offset=7)
+  ReadServoOffset(servo=5): ServoOffset(servo=5, offset=-16)
+  ReadServoOffset(servo=6): ServoOffset(servo=6, offset=-35)
 Unmatched while asking: 0
 
 Listening for 0.05 s more, sending nothing.
   0 items arrived unrequested.
 
 Joint counts: 2048 2048 2048 2048 2048 2048
+Zero offsets: 18 0 -27 7 -16 -35
 
 Summary
   1. Did opening the port reset the board? yes
@@ -154,6 +162,18 @@ Saved every byte sent and received to {log}
         "rx  FF FF FF 1A 0B C8 00 00 00 C8 00 00 00 00 00 00 00 00 08 00 08 00 08 00 08 00 08 00 08 1B",
         "tx  FF FF 01 04 02 38 02 BE",
         "rx  FF FF 01 04 00 00 08 F2",
+        "tx  FF FF FF 03 3A 01 C2",
+        "rx  FF FF FF 05 3A 01 12 00 AE",
+        "tx  FF FF FF 03 3A 02 C1",
+        "rx  FF FF FF 05 3A 02 00 00 BF",
+        "tx  FF FF FF 03 3A 03 C0",
+        "rx  FF FF FF 05 3A 03 E5 FF DA",
+        "tx  FF FF FF 03 3A 04 BF",
+        "rx  FF FF FF 05 3A 04 07 00 B6",
+        "tx  FF FF FF 03 3A 05 BE",
+        "rx  FF FF FF 05 3A 05 F0 FF CD",
+        "tx  FF FF FF 03 3A 06 BD",
+        "rx  FF FF FF 05 3A 06 DD FF DF",
     ]
 
 
@@ -176,6 +196,12 @@ Asking, one at a time.
   ReadJointPositions(): JointPositions(positions=(2048, 2088, 1198, 1238, 2048, 2048), angles=(0.0, 3.5, -74.7, -71.2, 0.0, 0.0))
   ReadPose(): Pose(x=200, y=0, z=200, pitch=0.0, roll=0, claw=0, positions=(2048, 2088, 1198, 1238, 2048, 2048))
   ReadServoPosition(servo=1): no reply within 0.5 s
+  ReadServoOffset(servo=1): ServoOffset(servo=1, offset=0)
+  ReadServoOffset(servo=2): ServoOffset(servo=2, offset=0)
+  ReadServoOffset(servo=3): ServoOffset(servo=3, offset=0)
+  ReadServoOffset(servo=4): ServoOffset(servo=4, offset=0)
+  ReadServoOffset(servo=5): ServoOffset(servo=5, offset=0)
+  ReadServoOffset(servo=6): ServoOffset(servo=6, offset=0)
 Unmatched while asking: 1
   1 TextLine
   text: no servo bus
@@ -184,6 +210,7 @@ Listening for 0.05 s more, sending nothing.
   0 items arrived unrequested.
 
 Joint counts: 2048 2088 1198 1238 2048 2048
+Zero offsets: 0 0 0 0 0 0
 
 Summary
   1. Did opening the port reset the board? no
@@ -194,10 +221,11 @@ Summary
 Saved every byte sent and received to {log}
 """
     )
-    assert lines_without_times(log)[-3:] == [
+    assert lines_without_times(log)[7:11] == [
         "rx  FF FF FF 1A 0B C8 00 00 00 C8 00 00 00 00 00 00 00 00 08 28 08 AE 04 D6 04 00 08 00 08 77",
         "tx  FF FF 01 04 02 38 02 BE",
         "rx  6E 6F 20 73 65 72 76 6F 20 62 75 73 0A",
+        "tx  FF FF FF 03 3A 01 C2",
     ]
 
 
