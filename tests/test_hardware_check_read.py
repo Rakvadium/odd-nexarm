@@ -32,7 +32,7 @@ BAD_FRAME = bytes.fromhex("FF FF FF 04 02 E8 1C 00")
 
 
 def reply_to(command: Command) -> bytes:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     arm.write(encode(command))
     return arm.read()
 
@@ -44,7 +44,7 @@ class Chatty(FakeArm):
     """Sends `ahead` and `behind` in the same read as its reply to `command`, before and after it."""
 
     def __init__(self, command: Command, *, ahead: bytes = b"", behind: bytes = b"") -> None:
-        super().__init__()
+        super().__init__(pose_interval_s=None)
         self._command = command
         self._ahead = ahead
         self._behind = behind
@@ -62,7 +62,7 @@ class Slow(FakeArm):
     """Holds back its reply to `command` until just after the check's ask for it has given up."""
 
     def __init__(self, command: Command) -> None:
-        super().__init__()
+        super().__init__(pose_interval_s=None)
         self._command = command
         self._held = b""
         self._release_at = 0.0
@@ -108,7 +108,7 @@ def summary(arm: FakeArm, tmp_path: Path, capsys: pytest.CaptureFixture[str], li
 def test_check_reports_boot_text_as_a_reset_and_logs_every_byte(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     arm.emit(BOOT_TEXT)
     log = tmp_path / "logs" / "check.txt"
     run_check(arm, log, listen_s=0.05)
@@ -160,7 +160,7 @@ Saved every byte sent and received to {log}
 def test_check_reports_a_quiet_open_and_a_servo_read_that_times_out(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    arm = NoServoBus()
+    arm = NoServoBus(pose_interval_s=None)
     arm.positions = [2048, 2088, 1198, 1238, 2048, 2048]
     log = tmp_path / "check.txt"
     run_check(arm, log, listen_s=0.05)
@@ -211,7 +211,7 @@ Saved every byte sent and received to {log}
     ],
 )
 def test_read_only_transport_refuses_every_command_but_the_checks_reads(command: Command) -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     client = ArmClient(ReadOnlyTransport(arm))
     with pytest.raises(PermissionError) as raised:
         client.send(command)
@@ -227,7 +227,7 @@ def open_fake_port(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answer: str)
 
     def fake_serial(port: str) -> FakeArm:
         ports.append(port)
-        arms.append(FakeArm())
+        arms.append(FakeArm(pose_interval_s=None))
         return arms[-1]
 
     monkeypatch.setattr(hardware_check_read, "SerialTransport", fake_serial)
@@ -264,7 +264,7 @@ def test_main_after_yes_checks_the_named_port_and_closes_it(monkeypatch: pytest.
 
 
 def test_a_pose_queued_before_the_check_was_sent_unasked(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     arm.emit(POSE_FRAME)
     assert summary(arm, tmp_path, capsys)[1] == "  3. Does the arm send pose frames on its own? yes"
 
@@ -281,7 +281,7 @@ def test_a_pose_queued_before_the_check_was_sent_unasked(tmp_path: Path, capsys:
 def test_poses_alone_before_sending_mean_the_board_was_already_running(
     before: bytes, answer: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     arm.emit(before)
     assert summary(arm, tmp_path, capsys)[0] == f"  1. Did opening the port reset the board? {answer}"
 
@@ -323,7 +323,7 @@ def test_a_bad_frame_ahead_of_over_a_hundred_text_lines_still_counts(
 
 
 def test_a_bad_frame_before_anything_was_sent_still_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    arm = FakeArm()
+    arm = FakeArm(pose_interval_s=None)
     arm.emit(BAD_FRAME)
     assert summary(arm, tmp_path, capsys)[3] == (
         "  5. Do the arm's replies carry a correct checksum? unclear "
