@@ -35,7 +35,7 @@ The port opens right after you type `yes`. Watch and listen to the arm for the n
 
 ### What each result means
 
-**Listening before sending.** Any text here is the board's start-up messages, so opening the port restarted it. Garbled text counts too, because the board may print its first messages at a different speed than the script reads. No items at all means the board stayed quiet, which most likely means it did not restart.
+**Listening before sending.** Any text here is the board's start-up messages, so opening the port restarted it. Garbled text counts too, because the board may print its first messages at a different speed than the script reads. Pose lines alone, or no items at all, mean it did not restart. The arm sends a pose about every 200 ms on its own, so poses here show the board was already running.
 
 **The five asks.** Each line shows the command and then the reply, or `no reply within 0.5 s`.
 
@@ -55,7 +55,7 @@ If all five get no reply, check the port name, the cable, and that the official 
 
 **Summary.** Each line answers one open question from [protocol.md](protocol.md) with `yes`, `no`, or `unclear`. Each answer looks at everything that arrived in all three parts of the check. An `unclear` comes with the reason in brackets.
 
-- Question 1 asks whether opening the port restarts the board. It is `yes` when text arrived before anything was sent, and `no` when nothing arrived then.
+- Question 1 asks whether opening the port restarts the board. It is `yes` when text arrived before anything was sent, and `no` when nothing or only poses arrived then.
 - Question 3 asks whether the arm sends its pose on its own. It is `yes` when a pose arrived that cannot be the reply to `ReadPose()`: a pose that came before the script sent `ReadPose()`, or a second pose after it. It is `unclear` when the only pose came after `ReadPose()` got no reply, since that pose may be its late reply. It is `no` when no pose arrived apart from the reply to `ReadPose()`.
 - Question 4 asks whether the board passes messages to the servos and back. It is `yes` when a message from servo 1 arrived at any time, even after its ask gave up. It is `no` when none arrived and the board answered at least one of the other four asks.
 - Question 5 asks whether the arm's replies carry correct checksums. It is `yes` when replies arrived and no message at any time had a bad checksum. It is `no` when messages with a bad checksum arrived and the board answered none of the first four asks.

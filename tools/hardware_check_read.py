@@ -142,8 +142,9 @@ def run_check(transport: Transport, log_path: Path, listen_s: float) -> None:
             "  1. Did opening the port reset the board?",
             verdict(
                 yes=any(isinstance(item, TextLine) for item in before),
-                no=not before,
-                unclear_because="items arrived before anything was sent, but none was text",
+                # The arm streams poses on its own, so poses alone mean the board was already running.
+                no=all(isinstance(item, Pose) for item in before),
+                unclear_because="items arrived before anything was sent, but none was text or a pose",
             ),
         )
         print(
