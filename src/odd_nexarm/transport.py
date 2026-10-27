@@ -3,7 +3,8 @@
 See "Transport" in docs/protocol.md.
 """
 
-from typing import Protocol, Self
+import time
+from typing import Literal, Protocol, Self
 
 import serial
 
@@ -61,3 +62,37 @@ class SerialTransport(Transport):
 
     def close(self) -> None:
         self._serial.close()
+
+
+class RecordingTransport(Transport):
+    """Passes everything to `inner` and records every byte that goes either way.
+
+    Each entry in `entries` is seconds since this wrapper was made, `"tx"` or `"rx"`, and the bytes. A read that
+    returns nothing adds no entry.
+    """
+
+    def __init__(self, inner: Transport) -> None:
+        self._inner = inner
+        self._start = time.monotonic()
+        self.entries: list[tuple[float, Literal["tx", "rx"], bytes]] = []
+
+    def write(self, data: bytes) -> None:
+        self.entries.append((time.monotonic() - self._start, "tx", data))
+        self._inner.write(data)
+
+    def read(self) -> bytes:
+        data = self._inner.read()
+        if data:
+            self.entries.append((time.monotonic() - self._start, "rx", data))
+        return data
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def log_text(self) -> str:
+        """One line per entry: elapsed milliseconds, direction, then the bytes in hex, such as
+        `    12.3 ms  tx  FF FF FF 02 02 FC`."""
+        return "".join(
+            f"{seconds * 1000:8.1f} ms  {direction}  {data.hex(' ').upper()}\n"
+            for seconds, direction, data in self.entries
+        )
