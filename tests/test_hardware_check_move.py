@@ -52,7 +52,47 @@ class Sagging(FakeArm):
             self.positions[1] -= 4
 
 
-def streaming(arm: FakeArm) -> FakeArm:
+class Bumped(FakeArm):
+    """Someone pushes servo 5 80 counts while the operator reads the stage 2 prompt. Then the operator types yes."""
+
+    def answer(self, prompt: str) -> str:
+        print(prompt + "yes")
+        self.positions[4] += 80
+        return "yes"
+
+
+class Swinging(FakeArm):
+    """Servo 1 reads 100 counts off in the first two poses after servo 5's nudge arrives, then reads true again."""
+
+    swings_left = 0
+
+    def write(self, data: bytes) -> None:
+        super().write(data)
+        if self.received[-1] == move(5, 2067):
+            self.swings_left = 2
+
+    def _send_pose(self) -> None:
+        if not self.swings_left:
+            return super()._send_pose()
+        self.swings_left -= 1
+        self.positions[0] += 100
+        super()._send_pose()
+        self.positions[0] -= 100
+
+
+class OneGoalBehind(FakeArm):
+    """Servo 5 goes to each goal only when its next goal arrives, so the nudge shows only after the return is sent."""
+
+    goal = MEASURED[4]
+
+    def write(self, data: bytes) -> None:
+        super().write(data)
+        command = self.received[-1]
+        if isinstance(command, MoveServo) and command.servo == 5:
+            self.goal, self.positions[4] = self.positions[4], self.goal
+
+
+def streaming[A: FakeArm](arm: A) -> A:
     arm.positions = list(MEASURED)
     return arm
 
@@ -93,9 +133,10 @@ from its current 2047, over the step limit of 100.
   Nothing was written for them.
 Stage 1 passed.
 
-Stage 2 moves servo 5, the wrist roll, from 2047 to 2067 at speed 100 and acceleration 20.
-That twists the gripper about 2 degrees. It waits 0.2 s, then moves servo 5 back to 2047 the same way
-and waits 0.2 s more. No other servo gets a command.
+Stage 2 first reads the arm again, and stops without sending anything if a servo moved more than 3 counts
+since the hold. Then it moves servo 5, the wrist roll, 20 counts from where it reads, which is 2047 to 2067
+if nothing moved, at speed 100 and acceleration 20. That twists the gripper about 2 degrees. It waits 0.2 s,
+then moves servo 5 back to 2047 the same way and waits 0.2 s more. No other servo gets a command.
 
 Type yes to go on: yes
 """
@@ -107,12 +148,17 @@ def test_both_stages_pass_on_an_arm_that_holds_and_moves(tmp_path: Path, capsys:
         STAGE_1
         + f"""\
 Stage 2. Tiny move.
+Listening 0.2 s for a fresh pose.
+  Before move   2029  2078  2032  2113  2047  2048
+Moving servo 5 to 2067.
 Listening 0.2 s.
-  After move    2029  2078  2032  2113  2067  2048
-  Servo 5 reads 2067. The target was 2067.
+  Servo 5 came closest to its target 2067 at 2067.
+Moving servo 5 back to 2047.
 Listening 0.2 s.
-  After return  2029  2078  2032  2113  2047  2048
-  Servo 5 reads 2047. Its start was 2047.
+  Servo 5 ended at 2047. Its start was 2047.
+The furthest each servo read from its start in any pose while servo 5 moved:
+  Servo            1     2     3     4     5     6
+  Furthest         0     0     0     0    20     0
 Stage 2 passed.
 
 Summary
@@ -140,15 +186,64 @@ Saved every byte sent and received to {tmp_path / "move.txt"}
 def test_writes_that_never_reach_a_servo_fail_stage_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     arm = streaming(NoServoBus(pose_interval_s=0.05))
     printed = run(arm, tmp_path, capsys)
-    assert "  Servo 5 reads 2047. The target was 2067.\nListening 0.2 s." in printed
-    assert "Stage 2 did not pass." in printed
+    assert "  Servo 5 came closest to its target 2067 at 2047.\n" in printed
+    assert "  Furthest         0     0     0     0     0     0\nStage 2 did not pass.\n" in printed
     assert summary(printed) == [
         "  Did the hold keep the arm still? yes",
-        "  Did servo writes reach the servo? no (servo 5 read 2047, the target was 2067)",
+        "  Did servo writes reach the servo? no (servo 5 came no closer to its target 2067 than 2047)",
         "  Did the other servos stay still? yes",
         "  Did servo 5 return to its start? not shown (servo 5 never left its start)",
     ]
     assert arm.received == [*HOLD, move(5, 2067), move(5, 2047)]
+
+
+def test_a_servo_that_moves_during_the_prompt_stops_stage_2_before_it_sends(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arm = streaming(Bumped(pose_interval_s=0.05))
+    run_check(arm, tmp_path / "move.txt", arm.answer, listen_s=0.2, settle_s=0.2)
+    printed = capsys.readouterr().out
+    assert (
+        "Type yes to go on: yes\n"
+        "Stage 2. Tiny move.\n"
+        "Listening 0.2 s for a fresh pose.\n"
+        "  Before move   2029  2078  2032  2113  2127  2048\n"
+        "Stopped, because since the hold servo 5 moved +80. Nothing more was sent.\n"
+    ) in printed
+    assert summary(printed)[1:] == [
+        "  Did servo writes reach the servo? not run (servo 5 moved +80 after the hold)",
+        "  Did the other servos stay still? not run (servo 5 moved +80 after the hold)",
+        "  Did servo 5 return to its start? not run (servo 5 moved +80 after the hold)",
+    ]
+    assert arm.received == HOLD
+
+
+def test_a_servo_that_swings_and_comes_back_mid_move_fails_stage_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arm = streaming(Swinging(pose_interval_s=0.05))
+    printed = run(arm, tmp_path, capsys)
+    assert "  Furthest       100     0     0     0    20     0\nStage 2 did not pass.\n" in printed
+    assert summary(printed)[1:] == [
+        "  Did servo writes reach the servo? yes",
+        "  Did the other servos stay still? no (servo 1 moved +100)",
+        "  Did servo 5 return to its start? yes",
+    ]
+    assert arm.received == [*HOLD, move(5, 2067), move(5, 2047)]
+
+
+def test_a_nudge_that_shows_only_after_the_return_is_sent_counts_as_leaving(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arm = streaming(OneGoalBehind(pose_interval_s=0.05))
+    printed = run(arm, tmp_path, capsys)
+    assert "  Servo 5 came closest to its target 2067 at 2047.\n" in printed
+    assert "  Servo 5 ended at 2067. Its start was 2047.\n" in printed
+    assert summary(printed)[1:] == [
+        "  Did servo writes reach the servo? no (servo 5 came no closer to its target 2067 than 2047)",
+        "  Did the other servos stay still? yes",
+        "  Did servo 5 return to its start? no (servo 5 ended at 2067, its start was 2047)",
+    ]
 
 
 def test_a_drift_over_3_counts_stops_before_stage_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -55,9 +55,10 @@ Every byte sent and received is saved under logs/. Keep a hand near the power pl
 """
 
 STAGE_2 = """\
-Stage 2 moves servo 5, the wrist roll, from {current} to {target} at speed {speed} and acceleration {acceleration}.
-That twists the gripper about 2 degrees. It waits {settle_s} s, then moves servo 5 back to {start} the same way
-and waits {settle_s} s more. No other servo gets a command.
+Stage 2 first reads the arm again, and stops without sending anything if a servo moved more than {tolerance} counts
+since the hold. Then it moves servo 5, the wrist roll, {nudge} counts from where it reads, which is {current} to {target}
+if nothing moved, at speed {speed} and acceleration {acceleration}. That twists the gripper about 2 degrees. It waits {settle_s} s,
+then moves servo 5 back to {start} the same way and waits {settle_s} s more. No other servo gets a command.
 """
 
 
@@ -111,12 +112,13 @@ class NoPose(Exception):
     pass
 
 
-def listen_for_pose(arm: SafeArm, seconds: float) -> PerServo[int]:
-    """Listen for `seconds` and return the counts in the newest pose that arrived. Raises `NoPose` if none did."""
-    poses = [item for item in arm.listen(seconds) if isinstance(item, Pose)]
+def listen_for_poses(arm: SafeArm, seconds: float) -> list[PerServo[int]]:
+    """Listen for `seconds` and return the counts in every pose that arrived, oldest first. Raises `NoPose` if none
+    did."""
+    poses = [item.positions for item in arm.listen(seconds) if isinstance(item, Pose)]
     if not poses:
         raise NoPose(f"No pose arrived in {seconds} s, so the check cannot see where the arm is")
-    return poses[-1].positions
+    return poses
 
 
 def row(label: str, values: tuple[int, ...]) -> str:
@@ -139,7 +141,7 @@ def stage_1(
     and whether the hold kept every servo within `TOLERANCE`."""
     print("Stage 1. Hold.")
     print(f"Listening {listen_s} s before sending anything.")
-    start = listen_for_pose(arm, listen_s)
+    start = listen_for_poses(arm, listen_s)[-1]
     guard.start = start
     print(row("Servo", (1, 2, 3, 4, 5, 6)))
     print(row("Start", start))
@@ -147,7 +149,7 @@ def stage_1(
     print(f"Sending a hold, every servo to its start count at speed {HOLD_SPEED} and acceleration {HOLD_ACCELERATION}.")
     arm.hold()
     print(f"Listening {settle_s} s.")
-    held = listen_for_pose(arm, settle_s)
+    held = listen_for_poses(arm, settle_s)[-1]
     drift = tuple(now - then for now, then in zip(held, start, strict=True))
     print(row("After hold", held))
     print(row("Drift", drift))
@@ -168,35 +170,59 @@ def stage_1(
 
 
 def stage_2(arm: SafeArm, start: PerServo[int], held: PerServo[int], settle_s: float) -> tuple[str, str, str]:
-    """Turn the wrist `NUDGE` counts and back. Returns the answers to the last three summary questions."""
-    back = start[WRIST_ROLL - 1]
-    target = held[WRIST_ROLL - 1] + NUDGE
+    """Read the arm again, then turn the wrist `NUDGE` counts and back. Every answer comes from every pose that
+    arrived while servo 5 moved, not from one. Returns the answers to the last three summary questions."""
     print("Stage 2. Tiny move.")
+    print(f"Listening {settle_s} s for a fresh pose.")
+    now = listen_for_poses(arm, settle_s)[-1]
+    print(row("Before move", now))
+    since_hold = [
+        f"servo {servo} moved {count - then:+d}"
+        for servo, (count, then) in enumerate(zip(now, held, strict=True), start=1)
+        if abs(count - then) > TOLERANCE
+    ]
+    if since_hold:
+        reason = ", ".join(since_hold)
+        print(f"Stopped, because since the hold {reason}. Nothing more was sent.")
+        not_run = f"not run ({reason} after the hold)"
+        return not_run, not_run, not_run
+
+    back = start[WRIST_ROLL - 1]
+    target = now[WRIST_ROLL - 1] + NUDGE
+    print(f"Moving servo 5 to {target}.")
     arm.send(MoveServo(servo=WRIST_ROLL, acceleration=ACCELERATION, position=target, speed=SPEED))
     print(f"Listening {settle_s} s.")
-    moved = listen_for_pose(arm, settle_s)
-    print(row("After move", moved))
-    print(f"  Servo 5 reads {moved[WRIST_ROLL - 1]}. The target was {target}.")
-    arrived = abs(moved[WRIST_ROLL - 1] - target) <= TOLERANCE
-    strays = [
-        f"servo {servo} moved {now - then:+d}"
-        for servo, (now, then) in enumerate(zip(moved, start, strict=True), start=1)
-        if servo != WRIST_ROLL and abs(now - then) > TOLERANCE
-    ]
+    outbound = listen_for_poses(arm, settle_s)
+    closest = min((pose[WRIST_ROLL - 1] for pose in outbound), key=lambda count: abs(count - target))
+    print(f"  Servo 5 came closest to its target {target} at {closest}.")
 
+    print(f"Moving servo 5 back to {back}.")
     arm.send(MoveServo(servo=WRIST_ROLL, acceleration=ACCELERATION, position=back, speed=SPEED))
     print(f"Listening {settle_s} s.")
-    after = listen_for_pose(arm, settle_s)
-    print(row("After return", after))
-    print(f"  Servo 5 reads {after[WRIST_ROLL - 1]}. Its start was {back}.")
-    home = abs(after[WRIST_ROLL - 1] - back) <= TOLERANCE
+    returning = listen_for_poses(arm, settle_s)
+    end = returning[-1][WRIST_ROLL - 1]
+    print(f"  Servo 5 ended at {end}. Its start was {back}.")
 
-    print("Stage 2 passed." if arrived and not strays and home else "Stage 2 did not pass.")
-    left = abs(moved[WRIST_ROLL - 1] - back) > TOLERANCE
+    furthest = tuple(
+        max((pose[index] - start[index] for pose in outbound + returning), key=abs) for index in range(len(start))
+    )
+    print("The furthest each servo read from its start in any pose while servo 5 moved:")
+    print(row("Servo", (1, 2, 3, 4, 5, 6)))
+    print(row("Furthest", furthest))
+
+    reached = abs(closest - target) <= TOLERANCE
+    strays = [
+        f"servo {servo} moved {each:+d}"
+        for servo, each in enumerate(furthest, start=1)
+        if servo != WRIST_ROLL and abs(each) > TOLERANCE
+    ]
+    left = abs(furthest[WRIST_ROLL - 1]) > TOLERANCE
+    home = abs(end - back) <= TOLERANCE
+    print("Stage 2 passed." if reached and not strays and home else "Stage 2 did not pass.")
     return (
-        answer(arrived, f"servo 5 read {moved[WRIST_ROLL - 1]}, the target was {target}"),
+        answer(reached, f"servo 5 came no closer to its target {target} than {closest}"),
         answer(not strays, ", ".join(strays)),
-        answer(home, f"servo 5 read {after[WRIST_ROLL - 1]}, its start was {back}")
+        answer(home, f"servo 5 ended at {end}, its start was {back}")
         if left
         else "not shown (servo 5 never left its start)",
     )
@@ -221,6 +247,8 @@ def run_check(
             print("Stage 1 passed.\n")
             print(
                 STAGE_2.format(
+                    tolerance=TOLERANCE,
+                    nudge=NUDGE,
                     current=held[WRIST_ROLL - 1],
                     target=held[WRIST_ROLL - 1] + NUDGE,
                     start=start[WRIST_ROLL - 1],
