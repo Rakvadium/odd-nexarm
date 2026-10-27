@@ -3,7 +3,8 @@
 Threading. `SafeArm` is not thread-safe, so only the worker thread touches it. The worker polls the arm, runs one
 job at a time, and publishes a new `State` after every poll that brought a pose. Request threads only queue a job
 and wait for its answer. `stop` is the one exception: it calls `Mover.stop()` straight away from the request
-thread, which only raises a flag the worker sees.
+thread, which only raises a flag the worker sees. `drive` is the other: it only swaps in a new velocity, and starts
+a drive job when none runs.
 
 The session lasts as long as the server, so `SafeArm.goals` lasts too. A move starts from the goals the last move
 left, which is what keeps a sagging elbow from dropping again on every move.
@@ -18,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from typing import cast
 
 from odd_nexarm.motion import Library, Mover, Step, Target
+from odd_nexarm.motion.drive import TICK_S, Velocity, drive_step
 from odd_nexarm.motion.plan import per_servo
 from odd_nexarm.protocol import Command, Inbound, PerServo, Pose
 from odd_nexarm.safety import Refused, SafeArm
@@ -26,6 +28,12 @@ from odd_nexarm.transport import Transport
 IDLE_POLL_S = 0.02
 ANSWER_TIMEOUT_S = 5.0
 EVENT_LIMIT = 100
+DEADMAN_S = 0.3
+"""A drive ends and holds when no drive message came for this long, so a page that froze or lost its connection
+cannot leave the arm creeping. The page sends one every 50 ms while a key is down."""
+MAX_TICK_S = 2 * TICK_S
+"""The most time one drive tick creeps for, so a worker that stalled does not make one big step to catch up."""
+STILL: Velocity = (0, 0, 0, 0, 0, 0)
 
 
 class Busy(Exception):
@@ -107,6 +115,13 @@ class Session:
         self._running: Job | None = None
         self._stopping = False
         """Set by `stop`, cleared when the worker takes the next job. See `_may_send`."""
+        self._velocity = STILL
+        self._heard_at = 0.0
+        """`time.monotonic()` when the newest drive message came."""
+        self._released = True
+        """False from a `stop` until a drive message with every velocity 0, or a pause of `DEADMAN_S` in the drive
+        messages. A key still down when the operator hit stop must not start the arm again, and a key down streams
+        a message every 50 ms."""
         self._quit = False
         self._worker = threading.Thread(target=self._work, name="arm-worker", daemon=True)
 
@@ -176,6 +191,7 @@ class Session:
             if not self._state.connected:
                 return
             self._stopping = True
+            self._released = False
             dropped, self._waiting = self._waiting, None
             if self._running is None:
                 # Queued under the same lock, so no other request can take the slot between the stop and its hold.
@@ -184,6 +200,62 @@ class Session:
         self._mover.stop()
         if dropped is not None:
             _answer(dropped, Refused("stopped before it started"))
+
+    def drive(self, velocity: Velocity) -> None:
+        """Drive at `velocity` from now, from any thread. Starts a drive job when idle, and updates the running one.
+
+        All zeros ends the drive, which holds. Raises Busy while another job runs. Raises Refused after a `stop`,
+        until all zeros come or the messages pause for `DEADMAN_S`.
+        """
+        with self._lock:
+            if not self._state.connected:
+                raise Disconnected("the arm is disconnected")
+            now = time.monotonic()
+            paused = now - self._heard_at > DEADMAN_S
+            self._velocity, self._heard_at = velocity, now
+            busy = self._state.busy
+            if not any(velocity) or paused:
+                self._released = True
+            if not any(velocity):
+                return
+            if not self._released:
+                raise Refused("stopped. Let go of every key, button, and stick to drive again")
+            if busy == "drive":
+                return
+            if busy is not None:
+                raise Busy(f"busy with {busy}")
+            self._waiting = Job("drive", self._drive)
+            self._swap(busy="drive")
+
+    def _drive(self) -> bool:
+        """Creep each servo's goal at the newest velocity until it is all zeros, `DEADMAN_S` passes with no drive
+        message, or a stop. Then hold. True unless a stop ended it. Runs on the worker.
+
+        It creeps from each servo's last goal, not its reading, so a sagging elbow does not drop when a drive starts.
+        """
+        self._arm.poll()
+        seen = self._arm.last_pose
+        if seen is None:
+            raise Refused("no pose has arrived, so there is nowhere to drive from")
+        goals = per_servo(
+            float(self._arm.goals.get(servo, count)) for servo, count in enumerate(seen.pose.positions, start=1)
+        )
+        ticked = time.monotonic()
+        while True:
+            with self._lock:
+                velocity, heard_at, stopping = self._velocity, self._heard_at, self._stopping
+            now = time.monotonic()
+            if stopping or not any(velocity) or now - heard_at > DEADMAN_S:
+                break
+            if now - ticked >= TICK_S and (seen := self._arm.last_pose) is not None:
+                seconds, ticked = min(now - ticked, MAX_TICK_S), now
+                goals, moves = drive_step(goals, seen.pose.positions, velocity, seconds, self._arm.limits)
+                for move in moves:
+                    self._arm.send(move)
+            self._arm.poll()
+            time.sleep(IDLE_POLL_S)
+        self._arm.hold()
+        return not stopping
 
     def _submit(self, action: str, run: Callable[[], object], wait: bool = True) -> object:
         """Queue a job, then wait for its answer and return it, or raise its error."""

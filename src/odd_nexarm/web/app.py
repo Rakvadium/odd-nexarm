@@ -10,14 +10,16 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from odd_nexarm.motion import LibraryError
+from odd_nexarm.motion.drive import MAX_VELOCITY
+from odd_nexarm.motion.plan import per_servo
 from odd_nexarm.safety import DEFAULT_LIMITS, Refused
 
 from .session import Busy, Disconnected, Event, Session, State
@@ -59,6 +61,16 @@ class RecordRequest(Strict):
     overwrite: bool = False
 
 
+type CountsPerSecond = Annotated[float, Field(ge=-MAX_VELOCITY, le=MAX_VELOCITY)]
+
+
+class DriveMessage(Strict):
+    """What the page sends on `/ws` while a key, button, or stick is held, and once with all zeros on release."""
+
+    type: Literal["drive"]
+    velocity: Annotated[list[CountsPerSecond], Field(min_length=6, max_length=6)]
+
+
 def state_message(state: State) -> dict[str, object]:
     pose = state.pose
     return {
@@ -76,6 +88,10 @@ def state_message(state: State) -> dict[str, object]:
 
 def event_message(event: Event) -> dict[str, object]:
     return {"type": "event", "id": event.id, "kind": event.kind, "action": event.action, "message": event.message}
+
+
+def drive_refused(message: str) -> dict[str, object]:
+    return {"type": "refused", "action": "drive", "message": message}
 
 
 def odd_design_problem(folder: Path) -> str | None:
@@ -181,20 +197,42 @@ def make_app(session: Session, odd_design: Path | None = None) -> FastAPI:
             raise HTTPException(409, f"pose {name} exists. Send overwrite: true to replace it.")
         return {"name": name, "counts": list(session.record_pose(name))}
 
+    def drive(text: str) -> dict[str, object] | None:
+        """Pass one drive message to the session. A `refused` reply for the sender alone, or None when it went in."""
+        try:
+            session.drive(per_servo(DriveMessage.model_validate_json(text).velocity))
+        except ValidationError as error:
+            return drive_refused(". ".join(problem["msg"] for problem in error.errors()))
+        except (Busy, Refused, Disconnected) as error:
+            return drive_refused(str(error))
+        return None
+
+    async def send_updates(socket: WebSocket) -> None:
+        """Send the state now and on every change, and each new event once."""
+        version, event_id = -1, 0
+        while True:
+            state = await asyncio.to_thread(session.wait, version, HEARTBEAT_S)
+            for event in session.events_after(event_id):
+                await socket.send_json(event_message(event))
+                event_id = event.id
+            await socket.send_json(state_message(state))
+            version = state.version
+
     @app.websocket("/ws")
     async def stream(socket: WebSocket) -> None:
-        """Send the state now and on every change, and each new event once."""
+        """Stream updates to the page, and read its drive messages meanwhile."""
         await socket.accept()
-        version, event_id = -1, 0
+        sending = asyncio.create_task(send_updates(socket))
         try:
             while True:
-                state = await asyncio.to_thread(session.wait, version, HEARTBEAT_S)
-                for event in session.events_after(event_id):
-                    await socket.send_json(event_message(event))
-                    event_id = event.id
-                await socket.send_json(state_message(state))
-                version = state.version
+                reply = drive(await socket.receive_text())
+                if reply is not None:
+                    await socket.send_json(reply)
         except WebSocketDisconnect:
             pass
+        finally:
+            sending.cancel()
+            # Collects the sender's error too, such as a send after the page went away, so nothing logs it as lost.
+            await asyncio.gather(sending, return_exceptions=True)
 
     return app
