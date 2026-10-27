@@ -48,6 +48,36 @@
       <div class="odd-stack" id="pose"></div>
     </section>
 
+    <section class="odd-card" data-span="8" aria-labelledby="drive-title">
+      <h2 class="odd-card-title" id="drive-title">Drive</h2>
+      <div class="odd-row">
+        <div class="odd-field arm-grow">
+          <label class="odd-label" id="drive-speed-label" for="drive-speed">Speed</label>
+          <div class="odd-range-field">
+            <input class="odd-slider" type="range" id="drive-speed" min="10" max="100" step="10" value="50" aria-describedby="drive-speed-hint">
+            <input class="odd-input" type="number" min="10" max="100" step="10" value="50" aria-labelledby="drive-speed-label drive-speed-unit">
+            <span class="odd-muted" id="drive-speed-unit">%</span>
+          </div>
+          <p class="odd-hint" id="drive-speed-hint">100% turns a joint 300 counts a second, about 26°.</p>
+        </div>
+        <span class="odd-badge" data-tone="neutral" id="gamepad">No gamepad</span>
+      </div>
+      <div class="odd-table-wrap" tabindex="0" aria-labelledby="drive-title">
+        <table class="odd-table">
+          <thead>
+            <tr>
+              <th scope="col">Joint</th>
+              <th scope="col">Keys, − and +</th>
+              <th scope="col">Gamepad</th>
+              <th scope="col">Hold to move</th>
+            </tr>
+          </thead>
+          <tbody id="drive-joints"></tbody>
+        </table>
+      </div>
+      <p class="odd-hint">Hold keys, buttons, or sticks to move. Several at once work. + turns the count up, which turns the base to the arm's own left. The arm holds when you let go. After Stop, keys still down do nothing until you let go of them. B on the gamepad stops too.</p>
+    </section>
+
     <section class="odd-card" data-span="4" aria-labelledby="move-title">
       <h2 class="odd-card-title" id="move-title">Move to</h2>
       <form class="odd-stack" id="move">
@@ -132,6 +162,20 @@
         <input class="odd-input" type="number" step="1">
         <button class="odd-button" type="button" data-step="10">+10</button>
         <button class="odd-button" type="button" data-step="50">+50</button>
+      </div>
+    </td>
+  </tr>
+</template>
+
+<template id="drive-row">
+  <tr>
+    <th scope="row"></th>
+    <td></td>
+    <td></td>
+    <td>
+      <div class="odd-row">
+        <button class="odd-button" type="button" data-sign="-1">−</button>
+        <button class="odd-button" type="button" data-sign="1">+</button>
       </div>
     </td>
   </tr>

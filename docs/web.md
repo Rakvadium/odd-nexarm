@@ -38,18 +38,49 @@ uv run python -m odd_nexarm.web --fake
 
 The server looks for odd-design in `--odd-design DIR`, else in the folder the `ODD_DESIGN_DIR` environment variable names, else in `../odd-design` next to this repo. It serves that checkout's `src/css/` at `/odd-design/css/` and its built `dist/js/` at `/odd-design/js/`. If either is missing, the server prints what to do at startup, and the page does not work until you build odd-design and restart the server.
 
-The page itself is `src/odd_nexarm/web/static/`: one HTML file, one script, `drive.js`, and a few layout rules in `drive.css`. There is no build step for it.
+The page itself is `src/odd_nexarm/web/static/`: one HTML file, two scripts, and a few layout rules in `drive.css`. `drive.js` shows the state and sends the API calls. `live.js` drives the arm live from keys, hold buttons, and a gamepad. There is no build step for it.
 
 ## What the page does
 
 - **Header.** Badges show whether the arm is connected and what job runs. The Stop button sends `POST /api/stop`. Escape stops from anywhere on the page, and Space stops too unless you are typing in a field. Stop is never disabled. It shows pressed for a second after each stop. Hold holds the arm where it is.
 - **Joints.** Each servo's reading, its goal, a bar for where it sits in its safe range, and a jog control. The buttons jog by 10 or 50 counts over 0.5 s. A typed number jogs toward it, at most 100 counts.
 - **Pose.** The tool pose the arm reports, and how old it is.
+- **Drive.** Moves the arm live while you hold keys, the hold buttons, or a gamepad's sticks. See [Drive live](#drive-live).
 - **Move to.** A slider per servo, a duration, and Move. Each slider follows the arm until you move it, and Move sends only the servos you moved, as `null` for the rest. Follow the arm resets the sliders.
 - **Poses and sequences.** Play a saved pose over a duration, or a saved sequence. Record saves where the arm is under a name, and asks before it replaces a pose.
 - **Log.** Every event from the stream, colored by kind. It shows the server's last 100 events again after each reconnect.
 
 Every 409, 422, and 503 answer also shows as a toast with the server's reason. While the arm is disconnected or busy, Move, jog, Play, Hold, and Record are disabled. If the stream drops, the page reads "No server" and reconnects, waiting 0.5 s at first and up to 8 s.
+
+## Drive live
+
+Hold a key and the joint keeps turning until you let go. Hold several keys to move several joints at once.
+
+| Joint | Keys, − and + | Gamepad |
+| --- | --- | --- |
+| Base | A and Q | Left stick across |
+| Shoulder | S and W | Left stick up and down |
+| Elbow | D and E | Right stick up and down |
+| Wrist pitch | F and R | LT and RT |
+| Wrist roll | G and T | Right stick across |
+| Gripper | H and Y | LB and RB |
+
++ turns a servo's count up. For the base that is the arm's own left, the viewer's right when facing it (checked on the arm on 2026-10-26). Which way + turns the other joints has not been checked on the arm yet. A stick pushed right or up, and RT and RB, are +.
+
+- **Speed.** 100% turns a joint 300 counts a second, about 26°. The setting goes from 10% to 100%. A stick or trigger pushed partway drives that much slower. A stick within 0.15 of center counts as centered.
+- **Hold buttons.** Each joint has a − and a + button. Pressing one drives, and lifting the pointer, or sliding it off the button, lets go.
+- **Gamepad.** The page reads the first gamepad with the standard mapping, and the badge shows its name. B stops the arm. Unplugging the gamepad lets go of everything it held.
+- **Letting go.** The arm holds where it was going. Switching to another window or tab also lets go of everything at once.
+- **Stop.** Stop, Escape, Space, and B stop a drive at once. Keys, buttons, and sticks still held at a stop do nothing until you let go of all of them, so the arm does not start again by itself.
+- **Typing.** Drive keys do nothing while you type in a field.
+
+While any key, button, or stick is held, the page sends a drive message on `/ws` every 50 ms, and one with every velocity 0 when everything is let go. The first message starts a drive job, and the state reads `"busy": "drive"`. A drive while another job runs is refused as busy. Let go and try again once it ends.
+
+The server keeps each moving servo's goal and moves it on by velocity times the time passed, every 50 ms. It sends a move only to a servo whose goal reached a new whole count, at a speed 20% above the velocity so the servo keeps up. A step is at most 15 counts at full speed, so the safety layer's step limit of 100 is never close. The goal stops 20 counts inside the servo's safe range. A servo reading more than 60 counts behind its goal, such as one held back by a load, stops moving that way until it catches up, so its goal never runs ahead and jumps when the load lifts. A drive starts from each servo's last goal, so a sagging elbow does not drop when a drive starts.
+
+The drive ends and holds when all velocities are 0, when no drive message has come for 300 ms, or at a stop. The 300 ms wait is a deadman: a page that freezes or loses its connection cannot leave the arm moving.
+
+The constants are in `odd_nexarm.motion.drive` and `odd_nexarm.web.session`. On the fake arm, full speed covers 589 of 600 counts in 2 s with a pose every 200 ms, as the real arm sends them. The real arm has not been driven live yet, so treat the speeds and the 60-count lag limit as first guesses to tune with the arm in view.
 
 ## How it runs
 
@@ -91,7 +122,7 @@ A refusal after a move started, such as a servo that fell too far behind, ends t
 
 ## The stream
 
-`/ws` is a WebSocket. The server sends two kinds of message as JSON. It never reads from the client.
+`/ws` is a WebSocket. The server sends two kinds of message as JSON, and reads one kind, the drive message below.
 
 A state message goes out on connect, after each change, and at least once a second:
 
@@ -107,7 +138,7 @@ A state message goes out on connect, after each change, and at least once a seco
 }
 ```
 
-- `busy` names the job queued or running, such as `move`, `jog servo 1`, `pose rest`, `sequence look-around`, `hold`, or `record wave`. It is `null` when idle.
+- `busy` names the job queued or running, such as `move`, `drive`, `jog servo 1`, `pose rest`, `sequence look-around`, `hold`, or `record wave`. It is `null` when idle.
 - `counts` is what the arm last reported. `goals` is the last count sent to each servo, `null` for a servo sent nothing yet. `counts`, `pose`, and `pose_age_s` are `null` before the first pose.
 - `pose` is the tool pose the arm reports. x, y, and z are in mm and pitch in degrees.
 - `pose_age_s` is how long ago that pose arrived. The arm sends one every 200 ms.
@@ -119,3 +150,21 @@ An event message goes out once for each thing that happens:
 ```
 
 `kind` is one of `started`, `finished`, `stopped`, `refused`, `error`, or `disconnected`. `id` counts up from 1. A new connection gets the last 100 events first.
+
+### Drive messages
+
+The page sends this while a key, button, or stick is held, every 50 ms:
+
+```json
+{"type": "drive", "velocity": [150, 0, 0, 0, 0, -75]}
+```
+
+`velocity` is six numbers, servo 1 first, in counts per second, each from -300 to 300. Positive turns the count up, and 0 holds that servo still. All zeros lets go.
+
+A drive message that goes in gets no answer. One that does not gets an answer for that page alone:
+
+```json
+{"type": "refused", "action": "drive", "message": "busy with move"}
+```
+
+The message says why: a job is running, the arm is disconnected, the message has the wrong shape, or `stopped. Let go of every key, button, and stick to drive again`. That last one comes after a stop, until a drive message with all zeros comes or the drive messages pause for 300 ms.
