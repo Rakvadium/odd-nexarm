@@ -1,7 +1,9 @@
 """A pretend arm that speaks the wire protocol, so nothing but a hardware check needs the real one."""
 
+import math
 import struct
 import time
+from dataclasses import dataclass
 
 from odd_nexarm.protocol import (
     ARM_ADDRESS,
@@ -33,8 +35,11 @@ class FakeArm(Transport):
     It keeps six servo positions, each starting at 2048, and each servo's torque, starting on. Every frame written
     to it is decoded with `decode_command`, added to `received`, then acted on:
 
-    - `MoveServo` sets that servo's position at once, to its goal less that servo's `sag`, which starts at 0. A
-      loaded servo on the real arm rests that far short of every goal, because the gap is what holds its weight.
+    - `MoveServo` sends that servo to its goal less that servo's `sag`, which starts at 0. A loaded servo on the
+      real arm rests that far short of every goal, because the gap is what holds its weight. With `speed_scale`
+      None it gets there at once. Otherwise it turns toward it at `speed_scale` counts per second for each unit of
+      the move's speed, so tests of timed moves see it travel. The app's speed formula treats one unit as one
+      count per second, so 1.0 is the real arm's rate, a guess until a hardware check times a move.
       With that servo's torque off it changes nothing, because a limp Feetech servo does not move to its goal.
       What the real servo does with that goal when torque comes back on is unknown until a hardware check, so the
       fake leaves the position where it is. `SetServoTorque` and `SetTorque` set torque.
@@ -58,7 +63,9 @@ class FakeArm(Transport):
     checksum.
     """
 
-    def __init__(self, *, chunk_size: int | None = None, pose_interval_s: float | None = 0.2) -> None:
+    def __init__(
+        self, *, chunk_size: int | None = None, pose_interval_s: float | None = 0.2, speed_scale: float | None = None
+    ) -> None:
         self.positions = [2048] * 6
         self.torque = [True] * 6
         self.sag = [0] * 6
@@ -70,6 +77,9 @@ class FakeArm(Transport):
         self._outbox = b""
         self._pose_interval_s = pose_interval_s
         self._next_pose_at = time.monotonic()
+        self._speed_scale = speed_scale
+        self._trips: dict[int, _Trip] = {}
+        """Each servo still turning toward its goal, by index."""
 
     def write(self, data: bytes) -> None:
         self._inbox += data
@@ -83,6 +93,7 @@ class FakeArm(Transport):
             self._act_on(command)
 
     def read(self) -> bytes:
+        self._travel()
         if self._pose_interval_s is not None and time.monotonic() >= self._next_pose_at:
             self._next_pose_at = time.monotonic() + self._pose_interval_s
             self._send_pose()
@@ -98,13 +109,23 @@ class FakeArm(Transport):
         self.closed = True
 
     def _act_on(self, command: Command | Frame) -> None:
+        self._travel()
         match command:
-            case MoveServo(servo=servo, position=position) if self.torque[servo - 1]:
-                self.positions[servo - 1] = position - self.sag[servo - 1]
+            case MoveServo(servo=servo, position=position, speed=speed) if self.torque[servo - 1]:
+                end = position - self.sag[servo - 1]
+                if self._speed_scale is None:
+                    self.positions[servo - 1] = end
+                else:
+                    trip = _Trip(self.positions[servo - 1], end, speed * self._speed_scale, time.monotonic())
+                    self._trips[servo - 1] = trip
             case SetServoTorque(servo=servo, on=on):
                 self.torque[servo - 1] = on
+                if not on:
+                    self._trips.pop(servo - 1, None)
             case SetTorque(on=on):
                 self.torque = [on] * 6
+                if not on:
+                    self._trips.clear()
             case ReadFirmwareVersion():
                 self._reply(1, bytes(ESP32_VERSION + AT32_VERSION))
             case ReadBattery():
@@ -122,8 +143,31 @@ class FakeArm(Transport):
             case _:
                 pass
 
+    def _travel(self) -> None:
+        """Move each turning servo to where its trip puts it now."""
+        now = time.monotonic()
+        for index, trip in list(self._trips.items()):
+            self.positions[index] = trip.position(now)
+            if self.positions[index] == trip.end:
+                del self._trips[index]
+
     def _send_pose(self) -> None:
         self._reply(11, struct.pack("<12h", *RESET_POSE, *self.positions))
 
     def _reply(self, code: int, data: bytes) -> None:
         self.emit(Frame(address=ARM_ADDRESS, code=code, data=data).to_bytes())
+
+
+@dataclass(frozen=True)
+class _Trip:
+    """One servo turning from `start` to `end` at `counts_per_s`, from `time.monotonic()` `at`."""
+
+    start: int
+    end: int
+    counts_per_s: float
+    at: float
+
+    def position(self, now: float) -> int:
+        distance = self.end - self.start
+        travelled = min(abs(distance), math.floor(self.counts_per_s * (now - self.at)))
+        return self.start + int(math.copysign(travelled, distance))

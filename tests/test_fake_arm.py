@@ -145,3 +145,36 @@ def test_with_no_interval_it_sends_nothing_unasked() -> None:
     time.sleep(0.01)
     arm.write(encode(ReadBattery()))
     assert (first, arm.read()) == (b"", bytes.fromhex("FF FF FF 04 02 E8 1C F6"))
+
+
+def test_with_a_speed_scale_a_servo_turns_toward_its_goal_at_its_speed_and_stops_short_by_its_sag() -> None:
+    arm = FakeArm(pose_interval_s=None, speed_scale=1.0)
+    arm.sag[2] = 17
+    send(arm, MoveServo(servo=3, acceleration=20, position=2148, speed=100))
+    time.sleep(0.3)
+    arm.read()
+    partway = arm.positions[2]
+    time.sleep(1.0)
+    arm.read()
+    assert (2048 + 25 <= partway <= 2048 + 60, arm.positions[2]) == (True, 2131)
+
+
+def test_a_new_goal_mid_trip_turns_from_where_the_servo_is() -> None:
+    arm = FakeArm(pose_interval_s=None, speed_scale=1.0)
+    send(arm, MoveServo(servo=1, acceleration=20, position=2348, speed=400))
+    time.sleep(0.25)
+    send(arm, MoveServo(servo=1, acceleration=20, position=1748, speed=100))
+    time.sleep(0.2)
+    arm.read()
+    assert 2048 + 40 <= arm.positions[0] <= 2048 + 100
+
+
+def test_torque_off_mid_trip_stops_the_servo_where_it_is() -> None:
+    arm = FakeArm(pose_interval_s=None, speed_scale=1.0)
+    send(arm, MoveServo(servo=1, acceleration=20, position=2348, speed=100))
+    time.sleep(0.2)
+    send(arm, SetServoTorque(servo=1, on=False))
+    stopped = arm.positions[0]
+    time.sleep(0.3)
+    arm.read()
+    assert (2048 < stopped < 2348, arm.positions[0]) == (True, stopped)
