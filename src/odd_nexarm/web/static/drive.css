@@ -1,0 +1,20 @@
+/* Page layout only. Every color, size, and space comes from odd-design's tokens. */
+
+.arm-estop {
+  inline-size: 5rem;
+  font-size: var(--text-sm);
+}
+
+.arm-range {
+  --gap: var(--space-1);
+  min-inline-size: 7rem;
+}
+
+.arm-grow {
+  flex: 1 1 0;
+  min-inline-size: 8rem;
+}
+
+.arm-log {
+  min-block-size: 12rem;
+}
