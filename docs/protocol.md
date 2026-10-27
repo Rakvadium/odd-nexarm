@@ -1,6 +1,6 @@
 # NexArm wire protocol
 
-This page describes the bytes that Hiwonder's official NexArm app sends to the arm and reads back. It is a reference for writing our own controller. Most facts here come from reading the app's code. A fact marked **measured on the arm** comes from the read-only check in [hardware-checks.md](hardware-checks.md), run on a real arm on 2026-10-26. That run sent five read commands and nothing else.
+This page describes the bytes that Hiwonder's official NexArm app sends to the arm and reads back. It is a reference for writing our own controller. Most facts here come from reading the app's code. A fact marked **measured on the arm** comes from the read-only check in [hardware-checks.md](hardware-checks.md), run on a real arm on 2026-10-26. That run sent five read commands and nothing else. Later that day the hold check sent servo writes. See [What the hold check measured](#what-the-hold-check-measured).
 
 The app is "NexArm Controller V1.0.1", shipped as `NexArm.exe` with SHA256 `e50b03e7fccaa2badb34240669254d89ef1cf1b60206ed975474dada3f98a36c`. It is a Python 3.8 program built with PyQt5 and pyserial 3.5. To redo the analysis, run [`tools/extract_reference.py`](../tools/extract_reference.py). It unpacks the exe into a folder outside this repo.
 
@@ -66,7 +66,7 @@ A frame is `length + 4` bytes long. The smallest frame, with no params, is 6 byt
 This is the Feetech SCS/STS servo bus format. The app uses it for two kinds of frame, and only the `id` byte tells them apart:
 
 - An **arm command** has id `FF` (255). It goes to the arm's main controller, an ESP32. Because the id is `FF`, an arm command starts `FF FF FF`. The third `FF` is the id, not part of the header.
-- A **servo bus frame** has id 1 to 6, one per servo. Here the command byte is a Feetech instruction, such as `03` for write. The app sends these on the same port as arm commands. The ESP32 does receive them. It prints a debug line for each one (see [Debug lines](#debug-lines)). But no servo reply comes back through the board (2026-10-26, measured on the arm), so a servo read over this port gets no answer. See [Replies from a servo](#replies-from-a-servo).
+- A **servo bus frame** has id 1 to 6, one per servo. Here the command byte is a Feetech instruction, such as `03` for write. The app sends these on the same port as arm commands. The ESP32 does receive them. It prints a debug line for each one (see [Debug lines](#debug-lines)). But no servo reply comes back through the board (2026-10-26, measured on the arm), so a servo read over this port gets no answer. See [Replies from a servo](#replies-from-a-servo). Servo writes do reach the servos (2026-10-26, measured on the arm). See [What the hold check measured](#what-the-hold-check-measured).
 
 Replies can also come from id `5A` (90), which the app calls `AT32_SYS_ID` (`nexarm_qt.constants`). The firmware version reply reports an ESP32 version and an AT32 version, so the arm likely has a second controller chip. The app never sends to id 90. On the arm the version reply came from id `FF`, and no frame from id `5A` has been seen (2026-10-26, measured on the arm).
 
@@ -343,7 +343,7 @@ The reply to command 1 took about 50 ms. The others took under 3 ms.
 
 A servo answers a read with a normal Feetech status frame. The app accepts one from id 1 to 6 when byte 4 is `00` and the data is exactly 2 bytes. It reads those 2 bytes as the position, as an `i16`. If the value is negative, it adds 65536. It keeps the position only if it is 0 to 4096 (`ServoTab.on_packet_received`). A negative `i16` is 32768 or more after the addition, so the app drops it. The parser accepts the full 0 to 4096, which is wider than every slider's safe range above. Byte 4 is the servo's error byte, not a command. For example, servo 1 at 2048 would answer `FF FF 01 04 00 00 08 F2`. That example is inferred from the Feetech format and the parser. Nobody has captured one yet.
 
-Through the arm's board, no servo answers (2026-10-26, measured on the arm). The check sent `FF FF 01 04 02 38 02 BE`, a read of 2 bytes at register 56 of servo 1. The ESP32 printed `[CB] id=0x01 cmd=2 len=4`, so it received the frame. No reply came before the check ended, about 2.5 s later. So `ReadServoPosition` is not usable through this board. Read positions with command 65 or from the pose stream instead. Whether the ESP32 passes the frame to the servo bus at all, and only drops the reply, is still **unconfirmed**.
+Through the arm's board, no servo answers (2026-10-26, measured on the arm). The check sent `FF FF 01 04 02 38 02 BE`, a read of 2 bytes at register 56 of servo 1. The ESP32 printed `[CB] id=0x01 cmd=2 len=4`, so it received the frame. No reply came before the check ended, about 2.5 s later. So `ReadServoPosition` is not usable through this board. Read positions with command 65 or from the pose stream instead. Writes do pass through. Each `MoveServo` (instruction `03`) to servos 1 to 6 made the ESP32 print `[CB] id=0x0N cmd=3 len=10`, with N the servo id, and servo 3 moved (2026-10-26, measured on the arm). Whether a read reaches the servo bus, and only its reply is dropped, is still **unconfirmed**.
 
 ### Text lines
 
@@ -440,6 +440,29 @@ The angles in a command 65 reply match neither formula above (2026-10-26, measur
 
 These fit the servo page formula with 90° added for servo 2, 90° taken away for servo 3, the sign flipped for servo 4, and the result cut toward zero to tenths of a degree. That fit is a guess from one reading. More poses would settle it.
 
+## What the hold check measured
+
+The hold check in [hardware-checks.md](hardware-checks.md) sends a hold, a `MoveServo` to every servo at the count the servo reports, at speed 100 and acceleration 20. It ran twice on the real arm on 2026-10-26, before the safety layer learned to re-send goals (measured on the arm):
+
+| Run | Servo 3 before | Hold sent servo 3 to | Servo 3 settled at | Change |
+| --- | --- | --- | --- | --- |
+| 1 | 2032 | 2032 | 2014 | -18 |
+| 2 | 2014 | 2014 | 1998 | -16 |
+
+Servo 3 settled about 0.5 s after the hold and then stayed. Every other servo stayed within 1 count. Servo 3 is the elbow, the joint that carries the most of the arm's weight.
+
+The same day the read-only check read, with command 58, these zero offsets (measured on the arm):
+
+| Servo | 1 | 2 | 3 | 4 | 5 | 6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Zero offset | 18 | 0 | -27 | 7 | -16 | -35 |
+
+It also read firmware ESP32 1.0.1 and AT32 1.0.2, and a battery of 12323 mV. The offsets do not explain the drop. Servos 1, 4, 5, and 6 also have offsets, and they did not move.
+
+The likely cause is steady-state error, a guess that fits both runs. A position-controlled servo pushes harder the further it is from its goal. Under load it comes to rest a little short of the goal, where that push balances the weight, about 17 counts for the elbow. Its reported position is that resting point, not the goal. A hold to the reported position moves the goal down by the gap, so the servo comes to rest that far short of the new goal, and sags by the gap again. Each hold ratchets the elbow down, so pressing hold or stop over and over would walk the arm toward the table.
+
+So `SafeArm` remembers the last goal it sent each servo. A hold re-sends that goal to a servo whose reported position is within 40 counts of it, and sends the reported position only to a servo further away or with no goal yet. With that, a second hold leaves a loaded servo where the first one did. The fix has not run on the real arm yet.
+
 ## How the facts were checked
 
 The script unpacks the bundle with pyinstxtractor-ng and decompiles with decompyle3. decompyle3 could not rebuild some functions. Those include `CommManager.rx_loop`, `CommManager._connect_serial_worker`, the Wi-Fi connect and scan helpers, `ServoTab.flush_pending_servo_cmds`, and `SystemTab.set_buzzer`. Facts about those functions come from their Python 3.8 bytecode listings, which the script writes next to the decompiled code.
@@ -455,7 +478,7 @@ These need a real arm, a serial capture, or the firmware to settle:
 1. Does opening the port reset the ESP32, and which DTR and RTS states prevent it? **Answered 2026-10-26, measured on the arm.** With DTR and RTS off, opening the port does not reset it. Whether other line states do is still open.
 2. Which host baud rates does the firmware accept, besides 1,000,000?
 3. Does the arm send command 11 frames on its own? How often, and does any command turn the stream on or off? **Answered in part 2026-10-26, measured on the arm.** Yes, about every 200 ms, with no request. Whether any command turns the stream on or off is still open.
-4. Does the ESP32 forward every frame with id 1 to 253 to the servo bus? Does it forward servo replies back unchanged? **Answered 2026-10-26, measured on the arm.** The ESP32 receives a servo read from servo 1, but no reply comes back. Whether the frame reaches the servo bus is still open.
+4. Does the ESP32 forward every frame with id 1 to 253 to the servo bus? Does it forward servo replies back unchanged? **Answered 2026-10-26, measured on the arm.** The ESP32 receives a servo read from servo 1, but no reply comes back. Servo writes do reach the servos. Whether a read reaches the servo bus is still open.
 5. Do arm replies carry a correct checksum? The app never checks. **Answered 2026-10-26, measured on the arm.** Yes, every frame the arm sent had a correct checksum.
 6. What are the units of the claw value, the servo acceleration, and the AprilTag offset?
 7. Which `unknown` commands store their setting: 18, 30, 31, 33, 36, 45, 62, and the teach commands 120 to 123, 126, and 128 to 131, 134?

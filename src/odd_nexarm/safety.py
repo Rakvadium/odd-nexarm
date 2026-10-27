@@ -25,6 +25,8 @@ from odd_nexarm.transport import Transport
 
 HOLD_SPEED = 100
 HOLD_ACCELERATION = 20
+HOLD_SETTLED_COUNTS = 40
+"""The real arm's elbow rested 18 counts short of its goal, so a servo this close to its last goal is holding it."""
 
 
 @dataclass(frozen=True)
@@ -109,6 +111,8 @@ class SafeArm:
     def __init__(self, transport: Transport, limits: Limits = DEFAULT_LIMITS) -> None:
         self._client = ArmClient(transport)
         self.limits = limits
+        self._goals: dict[int, int] = {}
+        """The last position sent to each servo, by servo number."""
 
     @property
     def last_pose(self) -> SeenPose | None:
@@ -120,6 +124,8 @@ class SafeArm:
         self._client.poll()
         self._check(command)
         self._client.send(command)
+        if isinstance(command, MoveServo):
+            self._goals[command.servo] = command.position
 
     def ask[R: Reply](self, query: Query[R], timeout_s: float = 0.5) -> R:
         """Check `query`, then send it and return its reply, as `ArmClient.ask` does."""
@@ -135,8 +141,14 @@ class SafeArm:
         return self._client.poll()
 
     def hold(self) -> None:
-        """Stop the arm where it is. Every servo gets a `MoveServo` to its position in the newest pose, which
-        replaces any goal it was moving toward.
+        """Stop the arm where it is, with a `MoveServo` to every servo, which replaces any goal it was moving toward.
+
+        A servo within `HOLD_SETTLED_COUNTS` of the last goal sent to it gets that goal again. Otherwise it gets its
+        position in the newest pose. A loaded servo rests a little short of its goal, and that gap is what holds
+        its weight, so a hold to the position it reports would let it sag by the gap again. On the real arm each
+        such hold dropped the elbow about 17 counts. See "What the hold check measured" in docs/protocol.md.
+
+        A servo still moving toward its last goal and already this close to it finishes the move.
 
         All six moves are checked before any is written, so a refused hold writes nothing.
         """
@@ -145,13 +157,25 @@ class SafeArm:
         if pose is None:
             raise Refused("no pose has arrived, so there is no position to hold")
         moves = [
-            MoveServo(servo=servo, acceleration=HOLD_ACCELERATION, position=position, speed=HOLD_SPEED)
+            MoveServo(
+                servo=servo,
+                acceleration=HOLD_ACCELERATION,
+                position=self._hold_target(servo, position),
+                speed=HOLD_SPEED,
+            )
             for servo, position in enumerate(pose.pose.positions, start=1)
         ]
         for move in moves:
             self._check(move)
         for move in moves:
             self._client.send(move)
+            self._goals[move.servo] = move.position
+
+    def _hold_target(self, servo: int, position: int) -> int:
+        goal = self._goals.get(servo)
+        if goal is not None and abs(goal - position) <= HOLD_SETTLED_COUNTS:
+            return goal
+        return position
 
     def _check(self, command: Command) -> None:
         reason = refusal(command, self.limits, self._client.last_pose, time.monotonic())

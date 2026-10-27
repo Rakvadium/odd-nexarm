@@ -33,10 +33,11 @@ class FakeArm(Transport):
     It keeps six servo positions, each starting at 2048, and each servo's torque, starting on. Every frame written
     to it is decoded with `decode_command`, added to `received`, then acted on:
 
-    - `MoveServo` sets that servo's position at once. With that servo's torque off it changes nothing, because a
-      limp Feetech servo does not move to its goal. What the real servo does with that goal when torque comes back
-      on is unknown until a hardware check, so the fake leaves the position where it is. `SetServoTorque` and
-      `SetTorque` set torque.
+    - `MoveServo` sets that servo's position at once, to its goal less that servo's `sag`, which starts at 0. A
+      loaded servo on the real arm rests that far short of every goal, because the gap is what holds its weight.
+      With that servo's torque off it changes nothing, because a limp Feetech servo does not move to its goal.
+      What the real servo does with that goal when torque comes back on is unknown until a hardware check, so the
+      fake leaves the position where it is. `SetServoTorque` and `SetTorque` set torque.
     - A read command that has a reply type gets that reply, built from its layout in docs/protocol.md. The pose in
       a `ReadPose` reply is always `RESET_POSE`. A `ReadServoOffset` reply carries that servo's entry in
       `offsets`, which start at 0. The angles in a `ReadJointPositions` reply are
@@ -60,6 +61,7 @@ class FakeArm(Transport):
     def __init__(self, *, chunk_size: int | None = None, pose_interval_s: float | None = 0.2) -> None:
         self.positions = [2048] * 6
         self.torque = [True] * 6
+        self.sag = [0] * 6
         self.offsets = [0] * 6
         self.received: list[Command | Frame] = []
         self.closed = False
@@ -98,7 +100,7 @@ class FakeArm(Transport):
     def _act_on(self, command: Command | Frame) -> None:
         match command:
             case MoveServo(servo=servo, position=position) if self.torque[servo - 1]:
-                self.positions[servo - 1] = position
+                self.positions[servo - 1] = position - self.sag[servo - 1]
             case SetServoTorque(servo=servo, on=on):
                 self.torque[servo - 1] = on
             case SetTorque(on=on):

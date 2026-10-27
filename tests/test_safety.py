@@ -164,3 +164,49 @@ def test_hold_with_no_pose_writes_nothing() -> None:
         SafeArm(arm).hold()
     assert str(raised.value) == "no pose has arrived, so there is no position to hold"
     assert arm.received == []
+
+
+def holds_twice(sag: int, pushed: int = 0) -> tuple[list[int], int]:
+    """Hold an arm whose elbow, servo 3, settles `sag` counts below every goal, push the elbow `pushed` counts, then
+    hold again. Returns the elbow's two hold targets and where it ended."""
+    arm = FakeArm(pose_interval_s=0.01)
+    arm.positions = list(MEASURED)
+    arm.sag[2] = sag
+    safe = SafeArm(arm)
+    safe.hold()
+    safe.listen(0.05)
+    arm.positions[2] += pushed
+    safe.listen(0.05)
+    safe.hold()
+    targets = [command.position for command in arm.received if isinstance(command, MoveServo) and command.servo == 3]
+    return targets, arm.positions[2]
+
+
+@pytest.mark.parametrize(
+    ("sag", "pushed", "elbow"),
+    [
+        (17, 0, ([2032, 2032], 2015)),
+        (40, 0, ([2032, 2032], 1992)),
+        (41, 0, ([2032, 1991], 1950)),
+        (0, -60, ([2032, 1972], 1972)),
+    ],
+    ids=["sagged 17", "sagged 40", "sagged 41", "pushed 60 away"],
+)
+def test_a_second_hold_resends_the_last_goal_to_a_servo_within_40_counts_of_it(
+    sag: int, pushed: int, elbow: tuple[list[int], int]
+) -> None:
+    assert holds_twice(sag, pushed) == elbow
+
+
+def test_hold_resends_the_goal_of_a_move_the_servo_settled_short_of() -> None:
+    arm = FakeArm(pose_interval_s=0.01)
+    arm.positions = list(MEASURED)
+    arm.sag[4] = 10
+    safe = SafeArm(arm)
+    safe.send(move(5, 2067))
+    safe.listen(0.05)
+    safe.hold()
+    assert (arm.received[-6:], arm.positions) == (
+        [move(1, 2029), move(2, 2078), move(3, 2032), move(4, 2113), move(5, 2067), move(6, 2048)],
+        [*MEASURED[:4], 2057, 2048],
+    )
