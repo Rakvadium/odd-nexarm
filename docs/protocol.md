@@ -461,13 +461,33 @@ It also read firmware ESP32 1.0.1 and AT32 1.0.2, and a battery of 12323 mV. The
 
 The likely cause is steady-state error, a guess that fits both runs. A position-controlled servo pushes harder the further it is from its goal. Under load it comes to rest a little short of the goal, where that push balances the weight, about 17 counts for the elbow. Its reported position is that resting point, not the goal. A hold to the reported position moves the goal down by the gap, so the servo comes to rest that far short of the new goal, and sags by the gap again. Each hold ratchets the elbow down, so pressing hold or stop over and over would walk the arm toward the table.
 
-So `SafeArm` remembers the last goal it sent each servo. A hold re-sends that goal to a servo whose reported position is within 40 counts of it, and sends the reported position only to a servo further away or with no goal yet. With that, a second hold leaves a loaded servo where the first one did. The fix has not run on the real arm yet.
+So `SafeArm` remembers the last goal it sent each servo. A hold re-sends that goal to a servo whose reported position is within 60 counts of it, and sends the reported position only to a servo further away or with no goal yet. With that, a second hold leaves a loaded servo where the first one did. The limit was 40 until the web server run showed a larger gap after lifting. See [What the web server run measured](#what-the-web-server-run-measured).
 
 ## What the motion check measured
 
 `tools/hardware_check_motion.py` ran on 2026-10-26, and every answer was yes except one. The base turned from 2026 to 2176 over 2.0 s, sent as three chunks of 50 counts at speed 75, and came within 5 counts of its target. It came back to 2032, 6 counts past its start of 2026, so the check's "within 5" was too tight and is now 8. A slow turn over 4.0 s, stopped after 1.0 s, ended at 2073 and stayed there. No other servo read more than 1 count from where it was. The turns looked smooth. Counts going up turn the base to the arm's left, the viewer's right when facing it.
 
 As in the hold check, the elbow settled on the first hold of a new run, from 1985 to 1974.
+
+## What the web server run measured
+
+On 2026-10-27 the web server in `odd_nexarm.web` drove the real arm. The elbow, servo 3, rested short of its goal by a gap that depends on which way it last moved (measured on the arm):
+
+| Last move | Gap | Examples |
+| --- | --- | --- |
+| Lowering | 8 to 17 counts | |
+| Lifting | 36 to 41 counts | goal 2073 read 2032, goal 2032 read 1996 |
+
+Every other servo rested within about 6 counts of its goal, the base 5 to 6. Gravity working against a lift and with a lowering is the likely reason for the difference, a guess.
+
+The library then counted a servo as resting at its goal only within 30 counts for moves and 40 for holds, and measured each step from the reading. With a lifted elbow that went wrong four ways (seen on the arm):
+
+1. Recording a pose stored the reading, 1996, instead of the goal, 2032, so playing it back would lower the elbow again.
+2. A later hold sent the elbow to its reading, and it sagged another 11 counts.
+3. Each chunk of a lifting move waited out the full settle timeout, because the elbow never read within 30 of the chunk's goal.
+4. A 60-count chunk measured from a reading 41 short is a step of 101, so a long lift could be refused partway.
+
+So one limit, `SETTLED_COUNTS` of 60 in `odd_nexarm.safety`, now covers all four, with room over the 41-count gap. The safety layer measures each step from the same settled goal. See [Goals, not readings](motion.md#goals-not-readings).
 
 ## How the facts were checked
 
