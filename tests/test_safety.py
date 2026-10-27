@@ -1,0 +1,166 @@
+"""`SafeArm` against a `FakeArm` that streams its pose, as the real arm does."""
+
+import time
+
+import pytest
+
+from odd_nexarm.fake_arm import FakeArm
+from odd_nexarm.protocol import (
+    Battery,
+    Command,
+    FactoryReset,
+    MoveBy,
+    MoveServo,
+    MoveTo,
+    ReadBattery,
+    ReadKinematics,
+    Safety,
+    SetFaceTracking,
+    SetServoTorque,
+    SetTorque,
+    StopActionGroup,
+    StopMotors,
+    WriteServoBaud,
+)
+from odd_nexarm.safety import Limits, Refused, SafeArm
+
+MEASURED = [2029, 2078, 2032, 2113, 2047, 2048]
+"""The counts the real arm reported on 2026-10-26."""
+
+
+def streaming_arm(positions: list[int] = MEASURED) -> FakeArm:
+    arm = FakeArm()
+    arm.positions = list(positions)
+    return arm
+
+
+def move(servo: int, position: int, *, speed: int = 100, acceleration: int = 20) -> MoveServo:
+    return MoveServo(servo=servo, acceleration=acceleration, position=position, speed=speed)
+
+
+def refused(arm: FakeArm, command: Command, safe: SafeArm | None = None) -> str:
+    """Send `command` through `safe`, or a new `SafeArm`, and return the refusal reason, after checking nothing
+    was written."""
+    with pytest.raises(Refused) as raised:
+        (safe or SafeArm(arm)).send(command)
+    assert arm.received == []
+    return str(raised.value)
+
+
+def test_an_allowed_move_reaches_the_arm() -> None:
+    arm = streaming_arm()
+    SafeArm(arm).send(move(5, 2067, speed=400, acceleration=50))
+    assert (arm.received, arm.positions) == ([move(5, 2067, speed=400, acceleration=50)], [*MEASURED[:4], 2067, 2048])
+
+
+def test_a_step_of_100_is_sent_and_101_is_refused() -> None:
+    arm = streaming_arm()
+    safe = SafeArm(arm)
+    reason = refused(arm, move(5, 2148), safe)
+    safe.send(move(5, 2147))
+    assert reason == "servo 5 target 2148 is 101 counts from its current 2047, over the step limit of 100"
+    assert arm.received == [move(5, 2147)]
+
+
+@pytest.mark.parametrize(
+    ("start", "outside", "inside"),
+    [(1200, 1194, 1195), (2895, 2902, 2901)],
+    ids=["low end", "high end"],
+)
+def test_a_target_outside_the_servos_safe_range_is_refused_at_both_ends(start: int, outside: int, inside: int) -> None:
+    arm = streaming_arm([2029, start, 2032, 2113, 2047, 2048])
+    safe = SafeArm(arm)
+    reason = refused(arm, move(2, outside), safe)
+    safe.send(move(2, inside))
+    assert reason == f"servo 2 target {outside} is outside its safe range 1195..2901"
+    assert arm.received == [move(2, inside)]
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        (move(5, 2047, speed=401), "speed 401 is over the limit of 400"),
+        (move(5, 2047, acceleration=51), "acceleration 51 is over the limit of 50"),
+        (SetTorque(on=False), "torque off lets the arm fall"),
+        (SetServoTorque(servo=6, on=False), "torque off lets the arm fall"),
+        (FactoryReset(), "FactoryReset has safety class persistent, and the safety layer never sends one"),
+        (
+            WriteServoBaud(servo=254, baud_code=0),
+            "WriteServoBaud has safety class persistent, and the safety layer never sends one",
+        ),
+        (MoveTo(pitch=0, x=200, y=0, z=200, roll=0, claw=0, time_ms=1000), "MoveTo has no safety rule yet"),
+        (MoveBy(dx=1, dy=0, dz=0, dpitch=0, droll=0, dclaw=0, time_ms=100), "MoveBy has no safety rule yet"),
+        (SetFaceTracking(on=True), "SetFaceTracking has no safety rule yet"),
+        (StopMotors(), "StopMotors has no safety rule yet"),
+    ],
+)
+def test_a_refused_command_writes_nothing(command: Command, reason: str) -> None:
+    assert refused(streaming_arm(), command) == reason
+
+
+def test_an_unknown_command_counts_as_persistent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ReadKinematics, "safety", Safety.UNKNOWN)
+    assert refused(streaming_arm(), ReadKinematics()) == (
+        "ReadKinematics has safety class unknown, and the safety layer never sends one"
+    )
+
+
+@pytest.mark.parametrize(
+    "command", [SetTorque(on=True), SetServoTorque(servo=3, on=True), StopActionGroup(), ReadKinematics()]
+)
+def test_torque_on_stop_action_group_and_reads_are_sent(command: Command) -> None:
+    arm = streaming_arm()
+    SafeArm(arm).send(command)
+    assert arm.received == [command]
+
+
+def test_ask_sends_a_read_and_returns_its_reply() -> None:
+    arm = streaming_arm()
+    assert SafeArm(arm).ask(ReadBattery()) == Battery(millivolts=7400)
+    assert arm.received == [ReadBattery()]
+
+
+def test_a_move_with_no_pose_yet_is_refused() -> None:
+    assert refused(FakeArm(pose_interval_s=None), move(5, 2048)) == (
+        "no pose has arrived, so servo 5's position is unknown"
+    )
+
+
+def test_a_move_after_the_pose_went_stale_is_refused() -> None:
+    arm = FakeArm(pose_interval_s=10)
+    safe = SafeArm(arm, Limits(max_pose_age_s=0.05))
+    safe.poll()
+    time.sleep(0.06)
+    with pytest.raises(Refused) as raised:
+        safe.send(move(5, 2048))
+    assert str(raised.value) == "the newest pose is older than 0.05 s, so servo 5's position is unknown"
+    assert arm.received == []
+
+
+def test_hold_sends_every_servo_to_where_it_is() -> None:
+    arm = streaming_arm()
+    SafeArm(arm).hold()
+    assert arm.received == [
+        move(1, 2029),
+        move(2, 2078),
+        move(3, 2032),
+        move(4, 2113),
+        move(5, 2047),
+        move(6, 2048),
+    ]
+
+
+def test_hold_with_one_servo_outside_its_range_writes_nothing() -> None:
+    arm = streaming_arm([2029, 2078, 2032, 2113, 2047, 2800])
+    with pytest.raises(Refused) as raised:
+        SafeArm(arm).hold()
+    assert str(raised.value) == "servo 6 target 2800 is outside its safe range 1024..2731"
+    assert arm.received == []
+
+
+def test_hold_with_no_pose_writes_nothing() -> None:
+    arm = FakeArm(pose_interval_s=None)
+    with pytest.raises(Refused) as raised:
+        SafeArm(arm).hold()
+    assert str(raised.value) == "no pose has arrived, so there is no position to hold"
+    assert arm.received == []
