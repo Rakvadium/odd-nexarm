@@ -2,17 +2,82 @@
 
 import re
 import sys
+import time
 from pathlib import Path
 
 import hardware_check_read
 import pytest
-from hardware_check_read import ReadOnlyTransport, run_check
+from hardware_check_read import ASK_TIMEOUT_S, ReadOnlyTransport, run_check
 
 from odd_nexarm.client import ArmClient
 from odd_nexarm.fake_arm import FakeArm
-from odd_nexarm.protocol import ARM_ADDRESS, Beep, Command, FactoryReset, ReadBattery, ReadKinematics, SetTorque
+from odd_nexarm.protocol import (
+    ARM_ADDRESS,
+    Beep,
+    Command,
+    FactoryReset,
+    ReadBattery,
+    ReadFirmwareVersion,
+    ReadKinematics,
+    ReadPose,
+    ReadServoPosition,
+    SetTorque,
+    decode_command,
+    encode,
+)
 
 BOOT_TEXT = b"rst:0x1 (POWERON_RESET)\r\nready\n"
+BAD_FRAME = bytes.fromhex("FF FF FF 04 02 E8 1C 00")
+"""A battery reply with its checksum byte zeroed."""
+
+
+def reply_to(command: Command) -> bytes:
+    arm = FakeArm()
+    arm.write(encode(command))
+    return arm.read()
+
+
+POSE_FRAME = reply_to(ReadPose())
+
+
+class Chatty(FakeArm):
+    """Sends `ahead` and `behind` in the same read as its reply to `command`, before and after it."""
+
+    def __init__(self, command: Command, *, ahead: bytes = b"", behind: bytes = b"") -> None:
+        super().__init__()
+        self._command = command
+        self._ahead = ahead
+        self._behind = behind
+
+    def write(self, data: bytes) -> None:
+        chatty = decode_command(data) == self._command
+        if chatty:
+            self.emit(self._ahead)
+        super().write(data)
+        if chatty:
+            self.emit(self._behind)
+
+
+class Slow(FakeArm):
+    """Holds back its reply to `command` until just after the check's ask for it has given up."""
+
+    def __init__(self, command: Command) -> None:
+        super().__init__()
+        self._command = command
+        self._held = b""
+        self._release_at = 0.0
+
+    def write(self, data: bytes) -> None:
+        super().write(data)
+        if decode_command(data) == self._command:
+            self._held = super().read()
+            self._release_at = time.monotonic() + ASK_TIMEOUT_S + 0.02
+
+    def read(self) -> bytes:
+        if self._held and time.monotonic() >= self._release_at:
+            self.emit(self._held)
+            self._held = b""
+        return super().read()
 
 
 class NoServoBus(FakeArm):
@@ -30,6 +95,14 @@ class NoServoBus(FakeArm):
 
 def lines_without_times(log: Path) -> list[str]:
     return [line.split(" ms  ")[1] for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def summary(arm: FakeArm, tmp_path: Path, capsys: pytest.CaptureFixture[str], listen_s: float = 0.05) -> list[str]:
+    """Run the check against `arm` and return the summary lines it printed."""
+    run_check(arm, tmp_path / "check.txt", listen_s)
+    lines = capsys.readouterr().out.splitlines()
+    start = lines.index("Summary") + 1
+    return lines[start : lines.index("", start)]
 
 
 def test_check_reports_boot_text_as_a_reset_and_logs_every_byte(
@@ -188,3 +261,54 @@ def test_main_after_yes_checks_the_named_port_and_closes_it(monkeypatch: pytest.
     assert arms[0].closed is True
     assert re.fullmatch(r"hardware-check-read-\d{8}-\d{6}\.txt", log.name)
     assert lines_without_times(log)[0] == "tx  FF FF FF 02 01 FD"
+
+
+def test_a_pose_queued_before_the_check_was_sent_unasked(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    arm = FakeArm()
+    arm.emit(POSE_FRAME)
+    assert summary(arm, tmp_path, capsys)[1] == "  3. Does the arm send pose frames on its own? yes"
+
+
+def test_a_pose_in_the_same_read_as_the_battery_reply_was_sent_unasked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arm = Chatty(ReadBattery(), behind=POSE_FRAME)
+    assert summary(arm, tmp_path, capsys)[1] == "  3. Does the arm send pose frames on its own? yes"
+
+
+def test_a_pose_reply_held_past_the_timeout_may_be_a_late_reply(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arm = Slow(ReadPose())
+    assert summary(arm, tmp_path, capsys, listen_s=0.2)[1] == (
+        "  3. Does the arm send pose frames on its own? unclear "
+        "(the only pose came after ReadPose timed out, so it may be a late reply)"
+    )
+
+
+def test_a_servo_status_after_the_ask_timed_out_still_shows_the_frames_pass_through(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arm = Slow(ReadServoPosition(servo=1))
+    assert summary(arm, tmp_path, capsys, listen_s=0.2)[2] == (
+        "  4. Does the arm pass servo frames to the servo and the reply back? yes"
+    )
+
+
+def test_a_bad_frame_ahead_of_over_a_hundred_text_lines_still_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arm = Chatty(ReadFirmwareVersion(), ahead=BAD_FRAME + b"chatter\n" * 101)
+    assert summary(arm, tmp_path, capsys)[3] == (
+        "  5. Do the arm's replies carry a correct checksum? unclear "
+        "(some frames had a bad checksum and others a good one)"
+    )
+
+
+def test_a_bad_frame_before_anything_was_sent_still_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    arm = FakeArm()
+    arm.emit(BAD_FRAME)
+    assert summary(arm, tmp_path, capsys)[3] == (
+        "  5. Do the arm's replies carry a correct checksum? unclear "
+        "(some frames had a bad checksum and others a good one)"
+    )
