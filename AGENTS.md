@@ -24,6 +24,6 @@ Each layer has one job and calls only the layers below it.
 ## Hard rules
 
 - Keep `NexArm.exe` and every extracted or decompiled Hiwonder file outside the repo. Never commit them. `tools/extract_reference.py` writes outside the repo for this reason.
-- Bytes reach the real arm only through an operator-attended hardware check script. Tests and everything else use the fake arm, `FakeArm` in `odd_nexarm.fake_arm`. Never open a serial port anywhere else. Tests may open pyserial's `loop://` port, which needs no hardware. Only `odd_nexarm.transport` imports pyserial, and ruff enforces that.
+- Bytes reach the real arm only through an operator-attended hardware check script in `tools/`, described in `docs/hardware-checks.md`. Agents never run one against a real port. Tests and everything else use the fake arm, `FakeArm` in `odd_nexarm.fake_arm`. Never open a serial port anywhere else. Tests may open pyserial's `loop://` port, which needs no hardware. Only `odd_nexarm.transport` imports pyserial, and ruff enforces that.
 - The safety layer refuses every `persistent` command, for every caller. `unknown` counts as `persistent`. See the safety classes in `docs/protocol.md`.
 - The web UI uses odd-design (`C:\Users\xenos\Programming\odd-design`). When it lacks a component you need, stop and ask the owner before you build one.

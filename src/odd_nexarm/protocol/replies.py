@@ -86,7 +86,7 @@ class Battery(Reply, code=2):
 
 
 class Pose(Reply, code=11):
-    """The tool pose and every servo position, in one frame. The arm may also send this unasked.
+    """The tool pose and every servo position, in one frame. The arm also sends this unasked, about every 200 ms.
 
     The app accepts 24 data bytes or more. This takes exactly 24, so a longer reply nobody has seen surfaces as a
     `MalformedReply` instead of parsing quietly.

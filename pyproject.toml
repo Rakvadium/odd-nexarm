@@ -37,9 +37,11 @@ extend-select = ["I", "B", "UP", "TID251"]
 "src/odd_nexarm/transport.py" = ["TID251"]
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "tools/hardware_check_read.py"]
+extraPaths = ["src", "tools"]
 typeCheckingMode = "strict"
 
 [tool.pytest]
 testpaths = ["tests"]
+pythonpath = ["tools"]
 empty_parameter_set_mark = "fail_at_collect"

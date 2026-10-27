@@ -13,3 +13,6 @@ nexarm-reference/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+
+# Logs from the hardware check scripts. Send them back by hand, never commit them.
+logs/
