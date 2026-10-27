@@ -1,6 +1,6 @@
 # Hardware checks
 
-These scripts are the only code that talks to the real arm. Each one sends a fixed list of commands, waits for you to type `yes` before it opens the port, and saves every byte it sends and receives under `logs/`. Run them yourself, at the arm.
+These scripts are the only code that talks to the real arm. Each one sends only the commands this page lists, waits for you to type `yes` before it opens the port, and saves every byte it sends and receives under `logs/`. Run them yourself, at the arm.
 
 ## The read-only check
 
@@ -85,3 +85,76 @@ The log is `logs/hardware-check-read-20261026-194245.txt`. A copy is in [`tests/
 - The battery read 12318 mV on the 12 V supply.
 - The joint counts were 2029, 2078, 2032, 2113, 2047, and 2048. The HEX pane in the official app showed the same counts in its pose stream.
 - The board printed a `[CB] id=0x.. cmd=.. len=..` line for every frame it received, and `[FW] ESP32=1.0.1 AT32=1.0.2` after the version reply.
+
+## The hold and first-move check
+
+This is the first check that moves the arm. It answers two questions. Does a hold keep the arm still? Do servo commands sent through the board reach the servos? The read-only check showed that the board receives servo frames. It did not show that they reach a servo.
+
+It runs in two stages, and each one waits for you to type `yes`.
+
+**Stage 1, hold.**
+
+1. It opens the port and listens for 1 second. The arm sends its pose about every 200 ms, so a few poses should arrive. If none does, it stops without sending anything.
+2. It prints the six servo counts.
+3. It sends a hold. That is one move command per servo, each to the count the servo just reported, at speed 100 and acceleration 20. It replaces any goal a servo had, so the arm should stay exactly where it is.
+4. It listens for 1.5 seconds, then prints the six counts again and how far each one drifted.
+5. It tries three commands that the safety layer must refuse. They are a move of servo 5 by 500 counts, a factory reset, and torque off for every servo. It prints why each was refused, then checks its own byte log to confirm that nothing was sent for them.
+
+Stage 1 passes when every servo drifted 3 counts or less.
+
+**Stage 2, tiny move.** It runs only if stage 1 passed. It prints the exact counts it will use and asks for a second `yes`.
+
+1. It turns servo 5, the wrist roll, 20 counts from where it is, at speed 100 and acceleration 20. 20 counts is about 2 degrees.
+2. It listens for 1.5 seconds and prints servo 5's count.
+3. It turns servo 5 back to its count from stage 1, the same way, and listens for 1.5 seconds more.
+
+Stage 2 passes when servo 5 got within 3 counts of the target, every other servo stayed within 3 counts of its start, and servo 5 came back within 3 counts of its start.
+
+Two separate layers check every command before it goes out. The library's safety layer checks each move against the servo's safe range, a step of at most 100 counts from where the servo is, speed at most 400, and acceleration at most 50. It never sends a factory reset or torque off. The script also has its own guard at the port. That guard lets through only read commands and moves that end within 25 counts of the stage 1 counts, at speed 200 or less and acceleration 50 or less. So a bug in the safety layer still cannot send a bigger move.
+
+If anything goes wrong, the script stops sending and closes the port. It does not send a hold on the way out.
+
+### Before you start
+
+- Do everything in "Before you start" for the read-only check. Clear the space, plug in power and USB, keep a hand near the power plug, close the official app, and check the port name.
+- Write down the six counts from the official app's HEX pane before you close it, as before.
+- Watch the gripper. Stage 2 twists it about 2 degrees one way and then back. Nothing else should move.
+
+### Run it
+
+```sh
+uv run python tools/hardware_check_move.py --port COM3
+```
+
+The script prints what it will do. Type `yes` and press Enter to start stage 1. Any other answer stops it before it opens the port.
+
+When stage 1 passes, the script prints what stage 2 will do, with the exact counts. Type `yes` again to run stage 2. Any other answer stops it there, and it sends nothing more.
+
+### What to watch and listen for
+
+- Stage 1 should not move anything you can see. The servos may make a short hum or click when the hold arrives, because each one now holds its position actively. A joint that jumps, sags, or keeps moving is not expected. Pull the plug and write down which joint and what it did.
+- In stage 2, only the gripper's wrist should turn, a little, and then turn back. Each turn should take a moment and look smooth. Pull the plug if it turns more than a few degrees, if it keeps turning, or if any other joint moves.
+
+### What each result means
+
+**Start and After hold.** The six counts before and after the hold. Drift is the second minus the first. Servos 5 and 6 read 2047 or 2048 from one pose to the next on 2026-10-26, so a drift of 1 is noise.
+
+**Refused.** Three lines, one per command, each with the reason the safety layer gave. Then `Nothing was written for them.` If the script had written bytes for any of them, it would have stopped there with an error.
+
+**Stage 2 counts.** The line after `After move` shows servo 5 and its target. The line after `After return` shows servo 5 and its start.
+
+**Summary.** Four questions, each with `yes`, `no` and the reason in brackets, or `not run` and the reason.
+
+- Did the hold keep the arm still? `yes` means every servo drifted 3 counts or less. `no` means at least one drifted more, and stage 2 did not run.
+- Did servo writes reach the servo? `yes` means servo 5 ended within 3 counts of its target. So move commands sent through the board do reach the servo. `no` means it did not. If servo 5 did not move at all, the board most likely receives servo frames but does not pass them on to the servos.
+- Did the other servos stay still? `yes` means every other servo stayed within 3 counts of its start during the move.
+- Did servo 5 return to its start? `yes` means it came back within 3 counts. `not shown` means it never left, so there was nothing to come back from.
+
+The last line gives the path of the log file, in the same format as the read-only check's log.
+
+### What to send back
+
+- The whole printout, copied from the terminal.
+- The log file named on the last line.
+- The six counts from the official app's HEX pane.
+- What you saw and heard in stage 1 and in stage 2, especially any sound when the hold arrived.
