@@ -26,6 +26,8 @@ class Mover:
         self._arm = arm
         self._stop = threading.Event()
         self._moving = threading.Lock()
+        self._starting = threading.Lock()
+        """Makes taking `_moving` and clearing `_stop` one step, so a `stop` can't land between them and be wiped."""
 
     def where(self) -> PerServo[int]:
         """Where each servo is, as a count to send it later. Record a pose with this, not with a raw reading.
@@ -48,10 +50,11 @@ class Mover:
         A `Refused` from the safety layer ends the move at once and reaches the caller. Every write before it
         passed the safety checks.
         """
-        if not self._moving.acquire(blocking=False):
-            raise RuntimeError("another move is running, so this one did not start")
-        try:
+        with self._starting:
+            if not self._moving.acquire(blocking=False):
+                raise RuntimeError("another move is running, so this one did not start")
             self._stop.clear()
+        try:
             for step in steps:
                 if not self._go(step.target, step.duration_s) or not self._wait(step.pause_s):
                     self._arm.hold()
@@ -62,7 +65,8 @@ class Mover:
 
     def stop(self) -> None:
         """Make the running move hold the arm where it is and return False. Does nothing when no move runs."""
-        self._stop.set()
+        with self._starting:
+            self._stop.set()
 
     def _go(self, target: Target, duration_s: float) -> bool:
         reason = out_of_range(target, self._arm.limits)

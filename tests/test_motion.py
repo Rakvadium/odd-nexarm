@@ -96,6 +96,31 @@ def test_stop_from_another_thread_holds_the_arm_partway_and_sends_no_more_chunks
     assert took < 0.5
 
 
+class StopWhileStarting:
+    """Stands in for the mover's move lock. Right after the lock is taken, another thread calls `stop`."""
+
+    def __init__(self, mover: Mover) -> None:
+        self._lock = threading.Lock()
+        self._mover = mover
+
+    def acquire(self, blocking: bool = True) -> bool:
+        taken = self._lock.acquire(blocking)
+        threading.Thread(target=self._mover.stop).start()
+        time.sleep(0.05)
+        return taken
+
+    def release(self) -> None:
+        self._lock.release()
+
+
+def test_a_stop_that_lands_while_a_move_is_starting_still_stops_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    arm, _, mover = travelling()
+    monkeypatch.setattr(mover, "_moving", StopWhileStarting(mover))
+    finished = mover.move((2179, None, None, None, None, None), 1.5)
+    assert not finished
+    assert move(1, 2179) not in arm.received
+
+
 def test_a_servo_that_never_gets_close_is_waited_for_then_the_next_step_is_refused() -> None:
     arm, _, mover = travelling()
     arm.sag[0] = 70
