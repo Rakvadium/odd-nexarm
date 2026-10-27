@@ -18,7 +18,9 @@ It sends nothing that moves the arm or changes a setting. The script checks ever
 - Clear the space around the arm. Nothing should be within its reach.
 - Plug in the 12 V power and the USB cable.
 - Keep one hand near the power plug for the whole run. If the arm moves, pull the plug.
-- Open the official NexArm app, read the six servo positions on its servo page, and write them down. Then close the app. Only one program can hold the port at a time.
+- Open the official NexArm app and write down the six servo counts from its HEX pane. Then close the app. Only one program can hold the port at a time.
+  - The HEX pane shows the arm's pose stream, frames that start `FF FF FF 1A 0B`. The 12 bytes before the last one are the six counts, two bytes each, low byte first. `ED 07` is 0x07ED, which is 2029.
+  - Do not use the app's servo page. Its numbers are the sliders' setpoints, not where the servos are. On 2026-10-26 it showed 2048 for servos 1 to 5 and 1877 for servo 6 while the servos were at 2029, 2078, 2032, 2113, 2047, and 2048.
 - Check the port name. In Device Manager, under "Ports (COM & LPT)", the arm shows up as a CH340 serial port. The commands below assume `COM3`.
 
 ### Run it
@@ -31,7 +33,7 @@ The script prints what it will do. Type `yes` and press Enter to go on. Any othe
 
 ### Watch the first two seconds
 
-The port opens right after you type `yes`. Watch and listen to the arm for the next two seconds. Opening the port may restart the arm's controller board. If it does, the board starts up as it does after power on, and it may move the arm to its start pose. That it might move is a guess. Nobody has tried it yet. Pull the plug if anything moves in a way you did not expect, and write down what you saw and heard.
+The port opens right after you type `yes`. Watch and listen to the arm for the next two seconds. Opening the port may restart the arm's controller board. If it does, the board starts up as it does after power on, and it may move the arm to its start pose. That it might move is a guess. On the 2026-10-26 run the arm did not move or make a sound. Pull the plug if anything moves in a way you did not expect, and write down what you saw and heard.
 
 ### What each result means
 
@@ -43,7 +45,7 @@ The port opens right after you type `yes`. Watch and listen to the arm for the n
 - `ReadBattery()` gives the supply voltage in millivolts. It should be close to your supply, about 12000 for 12 V.
 - `ReadJointPositions()` gives six counts and six angles in degrees. 2048 is the middle of a servo's turn.
 - `ReadPose()` gives the tool's position in millimeters, its angles, and the six counts again.
-- `ReadServoPosition(servo=1)` asks servo 1 directly instead of asking the board. If this one gets no reply while the others do, the board does not pass messages through to the servos.
+- `ReadServoPosition(servo=1)` asks servo 1 directly instead of asking the board. If this one gets no reply while the others do, the board does not pass messages through to the servos. On the 2026-10-26 run it got no reply.
 
 If all five get no reply, check the port name, the cable, and that the official app is closed.
 
@@ -51,7 +53,7 @@ If all five get no reply, check the port name, the cable, and that the official 
 
 **Listening after.** Anything that arrives here came after the last ask. It is either something the arm sent on its own or a reply that came too late.
 
-**Joint counts.** Compare these six numbers with the six you wrote down from the official app. If the arm has not moved, they should match or differ by only a few counts.
+**Joint counts.** Compare these six numbers with the six you wrote down from the official app's HEX pane. If the arm has not moved, they should match or differ by only a few counts.
 
 **Summary.** Each line answers one open question from [protocol.md](protocol.md) with `yes`, `no`, or `unclear`. Each answer looks at everything that arrived in all three parts of the check. An `unclear` comes with the reason in brackets.
 
@@ -66,5 +68,20 @@ The last line gives the path of the log file. Each line in the log has the time 
 
 - The whole printout, copied from the terminal.
 - The log file named on the last line.
-- The six counts from the official app.
+- The six counts from the official app's HEX pane.
 - What you saw and heard in the first two seconds.
+
+### Results
+
+#### 2026-10-26
+
+The log is `logs/hardware-check-read-20261026-194245.txt`. A copy is in [`tests/fixtures/hardware_check_read_2026-10-26.txt`](../tests/fixtures/hardware_check_read_2026-10-26.txt), and a test replays it.
+
+- Question 1. Opening the port with DTR and RTS off did not restart the board. The script printed `unclear`, because ten poses and no text arrived before it sent anything. It now answers `no` in that case. The first pose came 54 ms after the port opened, and the arm did not move or make a sound.
+- Question 3. Yes. A pose arrived about every 200 ms with no request, 22 of them in 4.4 s, apart from the reply to `ReadPose()`.
+- Question 4. No. The board printed `[CB] id=0x01 cmd=2 len=4`, so it received the servo read, but no reply came within 0.5 s or in the 2 s after.
+- Question 5. Yes. Every frame from the arm had a correct checksum.
+- The firmware is ESP32 1.0.1 and AT32 1.0.2. An earlier note said ESP32 1.0.2. The arm's own reply is the one to trust.
+- The battery read 12318 mV on the 12 V supply.
+- The joint counts were 2029, 2078, 2032, 2113, 2047, and 2048. The HEX pane in the official app showed the same counts in its pose stream.
+- The board printed a `[CB] id=0x.. cmd=.. len=..` line for every frame it received, and `[FW] ESP32=1.0.1 AT32=1.0.2` after the version reply.
