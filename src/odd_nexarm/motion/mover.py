@@ -1,0 +1,102 @@
+"""Joint moves and sequences, sent through `SafeArm` one chunk at a time, and a stop that works from any thread.
+
+Threading. One `Mover` runs one move at a time, and only the thread running it touches the `SafeArm`. A second
+`move` or `play` while one runs raises RuntimeError instead of waiting. `stop` may be called from any thread. It only
+raises a flag, and the moving thread sees it within one poll, holds the arm, and returns.
+"""
+
+import threading
+import time
+
+from odd_nexarm.protocol import MoveServo, PerServo
+from odd_nexarm.safety import Refused, SafeArm
+
+from .plan import AT_GOAL_COUNTS, Step, Target, here, out_of_range, plan
+
+POLL_S = 0.02
+SETTLE_TIMEOUT_S = 1.0
+"""How long past a chunk's time to wait for its servos to get there before sending the next chunk anyway. If one is
+still too far behind, the safety layer refuses the next chunk's step, and that ends the move."""
+
+
+class Mover:
+    """Moves the arm's joints to target counts over a time, in chunks, and plays sequences of such moves."""
+
+    def __init__(self, arm: SafeArm) -> None:
+        self._arm = arm
+        self._stop = threading.Event()
+        self._moving = threading.Lock()
+        self._starting = threading.Lock()
+        """Makes taking `_moving` and clearing `_stop` one step, so a `stop` can't land between them and be wiped."""
+
+    def where(self) -> PerServo[int]:
+        """Where each servo is, as a count to send it later. Record a pose with this, not with a raw reading.
+
+        See `here` for why a servo near its last goal gives the goal.
+        """
+        self._arm.poll()
+        pose = self._arm.last_pose
+        if pose is None:
+            raise Refused("no pose has arrived, so where the arm is is unknown")
+        return here(pose.pose.positions, self._arm.goals)
+
+    def move(self, target: Target, duration_s: float) -> bool:
+        """Move to `target` over `duration_s` seconds. True if it got there, False if `stop` cut it short."""
+        return self.play([Step(target, duration_s)])
+
+    def play(self, steps: list[Step]) -> bool:
+        """Do each step in order. True if every step finished, False if `stop` cut it short.
+
+        A `Refused` from the safety layer ends the move at once and reaches the caller. Every write before it
+        passed the safety checks.
+        """
+        with self._starting:
+            if not self._moving.acquire(blocking=False):
+                raise RuntimeError("another move is running, so this one did not start")
+            self._stop.clear()
+        try:
+            for step in steps:
+                if not self._go(step.target, step.duration_s) or not self._wait(step.pause_s):
+                    self._arm.hold()
+                    return False
+            return True
+        finally:
+            self._moving.release()
+
+    def stop(self) -> None:
+        """Make the running move hold the arm where it is and return False. Does nothing when no move runs."""
+        with self._starting:
+            self._stop.set()
+
+    def _go(self, target: Target, duration_s: float) -> bool:
+        reason = out_of_range(target, self._arm.limits)
+        if reason is not None:
+            raise Refused(reason)
+        chunks = plan(self.where(), target, duration_s, self._arm.limits)
+        for chunk in chunks:
+            if self._stop.is_set():
+                return False
+            for move in chunk:
+                self._arm.send(move)
+            if not self._wait(duration_s / len(chunks), chunk):
+                return False
+        return True
+
+    def _wait(self, seconds: float, chunk: list[MoveServo] | None = None) -> bool:
+        """Read the arm until `seconds` have passed and every servo in `chunk` is at its goal, or until
+        `SETTLE_TIMEOUT_S` after that. False if `stop` was called first."""
+        started = time.monotonic()
+        while not self._stop.is_set():
+            self._arm.poll()
+            waited = time.monotonic() - started
+            if waited >= seconds and (self._arrived(chunk or []) or waited >= seconds + SETTLE_TIMEOUT_S):
+                return True
+            time.sleep(POLL_S)
+        return False
+
+    def _arrived(self, chunk: list[MoveServo]) -> bool:
+        pose = self._arm.last_pose
+        if pose is None:
+            return False
+        positions = pose.pose.positions
+        return all(abs(positions[move.servo - 1] - move.position) <= AT_GOAL_COUNTS for move in chunk)

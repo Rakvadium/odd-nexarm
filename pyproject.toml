@@ -42,7 +42,7 @@ extend-select = ["I", "B", "UP", "TID251"]
 "tests/test_hardware_check_read.py" = ["TID251"]
 
 [tool.pyright]
-include = ["src", "tests", "tools/hardware_check_read.py", "tools/hardware_check_move.py"]
+include = ["src", "tests", "tools/hardware_check_read.py", "tools/hardware_check_move.py", "tools/hardware_check_motion.py"]
 extraPaths = ["src", "tools"]
 typeCheckingMode = "strict"
 

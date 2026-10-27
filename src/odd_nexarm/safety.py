@@ -6,7 +6,9 @@ classes in docs/protocol.md.
 """
 
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from odd_nexarm.client import ArmClient, SeenPose
 from odd_nexarm.protocol import (
@@ -118,6 +120,14 @@ class SafeArm:
     def last_pose(self) -> SeenPose | None:
         """The newest pose read so far and when it arrived, or None before the first one."""
         return self._client.last_pose
+
+    @property
+    def goals(self) -> Mapping[int, int]:
+        """The last position sent to each servo, by servo number. A servo sent nothing yet has no entry.
+
+        A read-only view, so the motion layer can start a move from a goal instead of a sagged reading.
+        """
+        return MappingProxyType(self._goals)
 
     def send(self, command: Command) -> None:
         """Read whatever is waiting, so the pose is the newest, then check `command` and write it."""

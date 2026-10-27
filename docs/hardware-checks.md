@@ -167,3 +167,79 @@ The last line gives the path of the log file, in the same format as the read-onl
 - The log file named on the last line.
 - The six counts from the official app's HEX pane.
 - What you saw and heard in stage 1 and in stage 2, especially any sound when the hold arrived.
+
+## The motion check
+
+This check runs the motion layer on the real arm for the first time. It answers three questions. Does a long move go out in small chunks that the safety layer allows, and does the arm follow them? Does the arm stop when another thread calls stop? Does every other joint stay still while the base turns?
+
+It asks for `yes` once, before it opens the port. Then it runs to the end on its own, in about 20 seconds.
+
+**Hold.**
+
+1. It opens the port and listens for 1 second, then prints the six servo counts.
+2. It sends a hold, listens for 1.5 seconds, and prints the counts again. If any servo settled more than 30 counts, it stops here and turns nothing.
+
+**Part 1, turn and back.**
+
+1. It turns the base, servo 1, 150 counts over 2 seconds. That is about 13 degrees. The safety layer refuses any step over 100 counts, so the motion layer sends the turn as three chunks of 50 counts, at speed 75. It prints each move it sent.
+2. It waits 1 second and prints the closest the base came to its target.
+3. It turns the base back to its start the same way, waits 1 second, and prints where the base ended.
+
+**Part 2, a stop partway.**
+
+1. It starts a slow turn of the base, the same 150 counts over 4 seconds.
+2. After 1 second, a second thread calls stop. The move sends a hold and ends. A servo within 40 counts of its chunk's goal keeps that goal, so the base may finish the chunk it was in. Expect it to stop about 50 counts, roughly 4 degrees, from its start.
+3. It listens for 1.5 seconds and prints where the base stopped. Then it listens for 1.5 seconds more and prints the furthest the base read from that count.
+4. It turns the base back to its start over 2 seconds.
+
+Then it prints, for each servo, the furthest it read from its count after the hold in any pose during both parts.
+
+Two separate layers check every command before it goes out. The safety layer checks each move against the servo's safe range, a step of at most 100 counts from where the servo is, speed at most 400, and acceleration at most 50. The script also has its own guard at the port. That guard lets through only read commands and moves at speed 200 or less and acceleration 50 or less. A move must also end within 160 counts of the base's start count, or within 33 counts for any other servo, and within 90 counts of the newest pose the guard has read itself. The motion layer's chunks land within 90 counts. If a servo falls so far behind that a chunk would land further, the guard stops the check, even though the safety layer would allow up to 100.
+
+If anything goes wrong, the script stops sending and closes the port. It does not send a hold on the way out.
+
+### Before you start
+
+- Do everything in "Before you start" for the read-only check.
+- Make sure the base has room to turn about 15 degrees either way. Counts going up turn the base to the arm's left, which is your right when you face the arm.
+
+### Run it
+
+```sh
+uv run python tools/hardware_check_motion.py --port COM3
+```
+
+The script prints what it will do. Type `yes` and press Enter to start. Any other answer stops it before it opens the port.
+
+### What to watch and listen for
+
+- The hold should not move anything you can see. The elbow may dip a little.
+- In part 1 the base turns about 13 degrees, pauses for a second, and turns back. Each chunk should run into the next, so the turn looks like one slow, even sweep. Write down any stutter or pause between chunks. Nothing else should move.
+- In part 2 the base starts a slower turn, stops after about a second, and stays there. Then it turns back.
+- Pull the plug if the base turns more than about 15 degrees, keeps turning after the stop, or if any other joint moves.
+
+### What each result means
+
+**Sent servo 1 to.** Each move the motion layer sent the base, with its speed. In part 2 the last one is the hold, at speed 100.
+
+**Came closest, ended at, stopped at.** Base counts read from the poses the guard saw. The base turns no weight, so it should get within 8 counts of each goal. On the real arm it stopped 5 or 6 counts off.
+
+**Furthest.** For each servo, the count furthest from its count after the hold, in any pose during both parts. The base's should be about 150.
+
+**Summary.** Seven questions, each with `yes`, `no` and the reason in brackets, or `not run` and the reason.
+
+- Did the hold keep the arm still? `yes` means every servo settled 30 counts or less on the hold.
+- Did the turn go out in chunks? `yes` means the first turn went out as more than one move.
+- Did the base reach its target? `yes` means some pose had the base within 8 counts of its target.
+- Did the base return to its start? `yes` means the last pose after the return had the base within 8 counts of its start.
+- Did stop end the slow turn partway? `yes` means the move ended early, and the base stopped more than 8 counts past its start and more than 8 counts short of its target.
+- Did the base stay still after the stop? `yes` means every pose in the second 1.5-second listen had the base within 3 counts of where it stopped.
+- Did the other servos stay still? `yes` means every other servo stayed within 3 counts of its count after the hold in every pose during both parts.
+
+If the safety layer refuses a command or the guard stops a write, the script prints which one and why, and every question it did not reach says `not run`.
+
+### What to send back
+
+- The whole printout, copied from the terminal.
+- The log file named on the last line.
+- Whether the turns looked smooth or stepped, and any sound.
