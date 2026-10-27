@@ -49,18 +49,18 @@ If all five get no reply, check the port name, the cable, and that the official 
 
 **Unmatched while asking.** This counts everything that arrived during the asks but answered none of them. A `ChecksumMismatch` is a message whose checksum was wrong. A `MalformedReply` had a good checksum but a layout the library did not expect. A `Frame` is a good message the library has no name for yet. A `TextLine` is text.
 
-**Listening after.** Anything that arrives here came without being asked for. A `Pose` here means the arm sends its position on its own.
+**Listening after.** Anything that arrives here came after the last ask. It is either something the arm sent on its own or a reply that came too late.
 
 **Joint counts.** Compare these six numbers with the six you wrote down from the official app. If the arm has not moved, they should match or differ by only a few counts.
 
-**Summary.** Each line answers one open question from [protocol.md](protocol.md) with `yes`, `no`, or `unclear`.
+**Summary.** Each line answers one open question from [protocol.md](protocol.md) with `yes`, `no`, or `unclear`. Each answer looks at everything that arrived in all three parts of the check. An `unclear` comes with the reason in brackets.
 
-- Question 1 asks whether opening the port restarts the board. It is `yes` when text arrived before anything was sent.
-- Question 3 asks whether the arm sends its pose on its own. It is `yes` when a pose arrived in the last 2 seconds.
-- Question 4 asks whether the board passes messages to the servos and back. It is `yes` when servo 1 answered.
-- Question 5 asks whether the arm's replies carry correct checksums. It is `yes` when replies arrived and none had a bad checksum.
+- Question 1 asks whether opening the port restarts the board. It is `yes` when text arrived before anything was sent, and `no` when nothing arrived then.
+- Question 3 asks whether the arm sends its pose on its own. It is `yes` when a pose arrived that cannot be the reply to `ReadPose()`: a pose that came before the script sent `ReadPose()`, or a second pose after it. It is `unclear` when the only pose came after `ReadPose()` got no reply, since that pose may be its late reply. It is `no` when no pose arrived apart from the reply to `ReadPose()`.
+- Question 4 asks whether the board passes messages to the servos and back. It is `yes` when a message from servo 1 arrived at any time, even after its ask gave up. It is `no` when none arrived and the board answered at least one of the other four asks.
+- Question 5 asks whether the arm's replies carry correct checksums. It is `yes` when replies arrived and no message at any time had a bad checksum. It is `no` when messages with a bad checksum arrived and the board answered none of the first four asks.
 
-The last line gives the path of the log file. Each line in the log has the time in milliseconds, `tx` for sent or `rx` for received, and the bytes in hex.
+The last line gives the path of the log file. Each line in the log has the time in milliseconds, then `tx` for sent, `rx` for received, or `tx failed` with the error for a send that failed, and then the bytes in hex. The bytes on a `tx failed` line may not have reached the arm.
 
 ### What to send back
 
