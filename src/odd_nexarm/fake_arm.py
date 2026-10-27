@@ -38,10 +38,12 @@ class FakeArm(Transport):
       `SetTorque` set torque.
     - A read command that has a reply type gets that reply, built from its layout in docs/protocol.md. The pose in
       a `ReadPose` reply is always `RESET_POSE`. The angles in a `ReadJointPositions` reply are
-      `(position - 2048) * 360 / 4096` degrees, the app's servo page formula. That the arm sends the same is a
-      guess.
+      `(position - 2048) * 360 / 4096` degrees, the app's servo page formula. The real arm sends other angles
+      for servos 2 to 4. See "How counts become joint angles" in docs/protocol.md.
     - Everything else is only recorded. That includes `MoveTo` and `MoveBy`, which change no position, because
       the fake does no kinematics.
+
+    The real arm also sends a pose frame about every 200 ms without being asked. The fake does not do that yet.
 
     `emit` queues any bytes for the next reads, such as boot text or a stray byte. With `chunk_size`, each read
     returns at most that many bytes, so a reply arrives in pieces.
