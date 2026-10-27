@@ -18,7 +18,7 @@ def odd_design(folder: Path, built: bool = True) -> Path:
     files = {"src/css/index.css": "@import './components/estop.css';", "src/css/components/estop.css": ".odd-estop{}"}
     if built:
         files |= {"dist/js/enhance.js": "export * from './log.js';", "dist/js/log.js": "export const x = 1;"}
-    files["package.json"] = "{}"
+    files["package.json"] = '{"outside": true}'
     for name, text in files.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_text(text)
@@ -52,7 +52,11 @@ def test_odd_design_css_and_built_scripts_are_served_and_nothing_else(tmp_path: 
         "/odd-design/js/log.js": "export const x = 1;",
     }
     assert client.get("/odd-design/package.json").status_code == 404
-    assert client.get("/odd-design/js/../../package.json").status_code == 404
+    # The test client folds a plain `..` away before the app sees it, so these are percent-encoded to reach the mount.
+    assert client.get("/odd-design/js/log%2Ejs").text == "export const x = 1;"
+    for escape in ("/odd-design/js/%2E%2E/%2E%2E/package.json", "/odd-design/js/..%2F..%2Fpackage.json"):
+        response = client.get(escape)
+        assert (response.status_code, "outside" in response.text) == (404, False)
 
 
 def test_an_unbuilt_odd_design_logs_how_to_build_it(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
