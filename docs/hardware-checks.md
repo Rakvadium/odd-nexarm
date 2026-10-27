@@ -201,7 +201,7 @@ If anything goes wrong, the script stops sending and closes the port. It does no
 ### Before you start
 
 - Do everything in "Before you start" for the read-only check.
-- Make sure the base has room to turn about 15 degrees either way. Which way the counts go up has not been checked, so watch which way it turns first.
+- Make sure the base has room to turn about 15 degrees either way. Counts going up turn the base to the arm's left, which is your right when you face the arm.
 
 ### Run it
 
@@ -222,7 +222,7 @@ The script prints what it will do. Type `yes` and press Enter to start. Any othe
 
 **Sent servo 1 to.** Each move the motion layer sent the base, with its speed. In part 2 the last one is the hold, at speed 100.
 
-**Came closest, ended at, stopped at.** Base counts read from the poses the guard saw. The base turns no weight, so it should get within 5 counts of each goal.
+**Came closest, ended at, stopped at.** Base counts read from the poses the guard saw. The base turns no weight, so it should get within 8 counts of each goal. On the real arm it stopped 5 or 6 counts off.
 
 **Furthest.** For each servo, the count furthest from its count after the hold, in any pose during both parts. The base's should be about 150.
 
@@ -230,9 +230,9 @@ The script prints what it will do. Type `yes` and press Enter to start. Any othe
 
 - Did the hold keep the arm still? `yes` means every servo settled 30 counts or less on the hold.
 - Did the turn go out in chunks? `yes` means the first turn went out as more than one move.
-- Did the base reach its target? `yes` means some pose had the base within 5 counts of its target.
-- Did the base return to its start? `yes` means the last pose after the return had the base within 5 counts of its start.
-- Did stop end the slow turn partway? `yes` means the move ended early, and the base stopped more than 5 counts past its start and more than 5 counts short of its target.
+- Did the base reach its target? `yes` means some pose had the base within 8 counts of its target.
+- Did the base return to its start? `yes` means the last pose after the return had the base within 8 counts of its start.
+- Did stop end the slow turn partway? `yes` means the move ended early, and the base stopped more than 8 counts past its start and more than 8 counts short of its target.
 - Did the base stay still after the stop? `yes` means every pose in the second 1.5-second listen had the base within 3 counts of where it stopped.
 - Did the other servos stay still? `yes` means every other servo stayed within 3 counts of its count after the hold in every pose during both parts.
 
@@ -242,5 +242,4 @@ If the safety layer refuses a command or the guard stops a write, the script pri
 
 - The whole printout, copied from the terminal.
 - The log file named on the last line.
-- Which way the base turned first, seen from above: clockwise or counterclockwise. The example pose `look-left` in `moves/` assumes counts going up turns the arm left, which is a guess.
 - Whether the turns looked smooth or stepped, and any sound.

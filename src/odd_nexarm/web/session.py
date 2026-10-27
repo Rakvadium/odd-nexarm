@@ -14,7 +14,6 @@ import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
-from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import cast
 
@@ -178,15 +177,13 @@ class Session:
                 return
             self._stopping = True
             dropped, self._waiting = self._waiting, None
-            running = self._running
-            if dropped is not None:
-                self._swap(busy=None)
+            if self._running is None:
+                # Queued under the same lock, so no other request can take the slot between the stop and its hold.
+                self._waiting = Job("hold", self._arm.hold)
+                self._swap(busy="hold")
         self._mover.stop()
         if dropped is not None:
             _answer(dropped, Refused("stopped before it started"))
-        if running is None:
-            with suppress(Busy, Disconnected):
-                self._submit("hold", self._arm.hold, wait=False)
 
     def _submit(self, action: str, run: Callable[[], object], wait: bool = True) -> object:
         """Queue a job, then wait for its answer and return it, or raise its error."""
