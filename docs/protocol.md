@@ -1,6 +1,6 @@
 # NexArm wire protocol
 
-This page describes the bytes that Hiwonder's official NexArm app sends to the arm and reads back. It is a reference for writing our own controller. Every fact here comes from reading the app's code. Nobody has sent these bytes to the arm on our side yet.
+This page describes the bytes that Hiwonder's official NexArm app sends to the arm and reads back. It is a reference for writing our own controller. Most facts here come from reading the app's code. A fact marked **measured on the arm** comes from the read-only check in [hardware-checks.md](hardware-checks.md), run on a real arm on 2026-10-26. That run sent five read commands and nothing else.
 
 The app is "NexArm Controller V1.0.1", shipped as `NexArm.exe` with SHA256 `e50b03e7fccaa2badb34240669254d89ef1cf1b60206ed975474dada3f98a36c`. It is a Python 3.8 program built with PyQt5 and pyserial 3.5. To redo the analysis, run [`tools/extract_reference.py`](../tools/extract_reference.py). It unpacks the exe into a folder outside this repo.
 
@@ -37,7 +37,7 @@ The arm shows up as a USB serial port through a CH340 chip. The app opens it wit
 
 The baud menu offers 9600, 19200, 38400, 57600, 76800, 115200, 128000, 250000, 500000, 1000000, and 2000000 (`nexarm_qt.ui.main_window: MainWindow` setup, `cb_baud`). Which of these the firmware accepts is **unconfirmed**.
 
-The app never touches the DTR or RTS lines. pyserial 3.5 asserts both lines when it opens a port (`serial.serialutil: SerialBase.__init__` sets `_dtr_state` and `_rts_state` to `True`). On many ESP32 boards, a change on these lines resets the chip. Whether opening the port resets this arm is **unconfirmed**. pyserial lets you set `dtr` and `rts` before `open()`, so a library can choose the line states. Which states avoid a reset is also **unconfirmed**.
+The app never touches the DTR or RTS lines. pyserial 3.5 asserts both lines when it opens a port (`serial.serialutil: SerialBase.__init__` sets `_dtr_state` and `_rts_state` to `True`). On many ESP32 boards, a change on these lines resets the chip. pyserial lets you set `dtr` and `rts` before `open()`, so a library can choose the line states. Opening the port with both lines off does not reset this arm (2026-10-26, measured on the arm). The first frame arrived 54 ms after the port opened, no start-up text came, and the arm did not move or make a sound. Whether the app's way, with both lines asserted, resets it is still **unconfirmed**.
 
 The app reads by polling `in_waiting` every 5 ms and reading whatever is there (`CommManager.rx_loop`).
 
@@ -66,9 +66,9 @@ A frame is `length + 4` bytes long. The smallest frame, with no params, is 6 byt
 This is the Feetech SCS/STS servo bus format. The app uses it for two kinds of frame, and only the `id` byte tells them apart:
 
 - An **arm command** has id `FF` (255). It goes to the arm's main controller, an ESP32. Because the id is `FF`, an arm command starts `FF FF FF`. The third `FF` is the id, not part of the header.
-- A **servo bus frame** has id 1 to 6, one per servo. Here the command byte is a Feetech instruction, such as `03` for write. The app sends these on the same port as arm commands. That the ESP32 passes them to the servo bus is inferred from the app expecting servo replies, and is **unconfirmed** in firmware.
+- A **servo bus frame** has id 1 to 6, one per servo. Here the command byte is a Feetech instruction, such as `03` for write. The app sends these on the same port as arm commands. The ESP32 does receive them. It prints a debug line for each one (see [Debug lines](#debug-lines)). But no servo reply comes back through the board (2026-10-26, measured on the arm), so a servo read over this port gets no answer. See [Replies from a servo](#replies-from-a-servo).
 
-Replies can also come from id `5A` (90), which the app calls `AT32_SYS_ID` (`nexarm_qt.constants`). The firmware version reply reports an ESP32 version and an AT32 version, so the arm likely has a second controller chip. The app never sends to id 90.
+Replies can also come from id `5A` (90), which the app calls `AT32_SYS_ID` (`nexarm_qt.constants`). The firmware version reply reports an ESP32 version and an AT32 version, so the arm likely has a second controller chip. The app never sends to id 90. On the arm the version reply came from id `FF`, and no frame from id `5A` has been seen (2026-10-26, measured on the arm).
 
 Multi-byte numbers are little-endian, so the low byte comes first. The tables use these type names:
 
@@ -107,7 +107,7 @@ low byte 0x92, NOT 0x92 = 0x6D
 
 If you leave the third `FF` out of the sum, you get `0x6C`. That is the mistake to avoid. Both frame kinds use one checksum rule.
 
-The app never checks the checksum on frames it receives (`CommManager.process_buffer`). Our library should check it.
+The app never checks the checksum on frames it receives (`CommManager.process_buffer`). Our library should check it. The arm's own frames carry a correct checksum. Every one of the 26 frames it sent in the 2026-10-26 check did (measured on the arm).
 
 ## Servo bus frames
 
@@ -317,7 +317,7 @@ These come from id 255 or id 90. "Data" starts at byte 5. The app handles each c
 | 58 | `u8 servo_id`, `i16 offset` | The app reads the offset as `i16` and keeps it if it is -2047 to 2047. Otherwise it reads the low 12 bits as sign and magnitude. Bit 11 is the sign and bits 0 to 10 are the size. Last it clamps the result to -2047 to 2047, which changes nothing because both paths already land in that range. A reply shorter than 3 bytes raises an error (`CommManager._decode_servo_offset`). |
 | 60 | `u8 servo_id`, `u8 p`, `u8 i`, `u8 d`, `u16 min_force` | A shorter reply carries only the servo id |
 | 64 | 9 times `f32`, same order as command 63 | 36 bytes |
-| 65 | 6 times: `i16 position` (counts), `i16 angle` (0.1°) | The app uses only the positions |
+| 65 | 6 times: `i16 position` (counts), `i16 angle` (0.1°) | The app uses only the positions. For what the angles are, see [What command 65 reports](#what-command-65-reports). |
 | 71 | `u8 servo_id`, `u8 torque`, `u8 time`, then optionally `u8 threshold` | |
 | 73 | `u8 servo_id`, `u8 baud_code` | Codes as in command 74 |
 | 75 | `u8 servo_id`, `u16 torque` | |
@@ -328,11 +328,22 @@ These come from id 255 or id 90. "Data" starts at byte 5. The app handles each c
 | 127 | `u8 editing`, `u8 recording`, `u8 playing`, `u16 frame_count` | |
 | 135 | `u8 editing`, `u8 recording`, `u8 playing`, `u16 frame_count`, `u8 overflow` | |
 
-A reply to command 1 from the arm would look like `FF FF FF 08 01 e1 e2 e3 a1 a2 a3 chk`. This frame shape is inferred from the parser. Nobody has captured one yet.
+These replies came from the arm on 2026-10-26 (measured on the arm). Each is the whole frame as it arrived:
+
+| Cmd | Frame | Reads as |
+| --- | --- | --- |
+| 1 | `FF FF FF 08 01 01 00 01 01 00 02 F2` | ESP32 1.0.1, AT32 1.0.2 |
+| 2 | `FF FF FF 04 02 1E 30 AC` | 12318 mV, from a 12 V supply |
+| 11 | `FF FF FF 1A 0B 2D 01 09 00 4A 01 D4 FF 00 00 00 00 ED 07 1E 08 F0 07 41 08 FF 07 00 08 1E` | x 301, y 9, z 330, pitch -4.4°, roll 0, claw 0, servos 2029, 2078, 2032, 2113, 2047, 2048 |
+| 65 | `FF FF FF 1A 41 ED 07 F0 FF 1E 08 9E 03 F0 07 6E FC 41 08 C7 FF FF 07 00 00 00 08 00 00 7D` | servos 2029, 2078, 2032, 2113, 2047, 2048 at -1.6°, 92.6°, -91.4°, -5.7°, 0.0°, 0.0° |
+
+The reply to command 1 took about 50 ms. The others took under 3 ms.
 
 ### Replies from a servo
 
 A servo answers a read with a normal Feetech status frame. The app accepts one from id 1 to 6 when byte 4 is `00` and the data is exactly 2 bytes. It reads those 2 bytes as the position, as an `i16`. If the value is negative, it adds 65536. It keeps the position only if it is 0 to 4096 (`ServoTab.on_packet_received`). A negative `i16` is 32768 or more after the addition, so the app drops it. The parser accepts the full 0 to 4096, which is wider than every slider's safe range above. Byte 4 is the servo's error byte, not a command. For example, servo 1 at 2048 would answer `FF FF 01 04 00 00 08 F2`. That example is inferred from the Feetech format and the parser. Nobody has captured one yet.
+
+Through the arm's board, no servo answers (2026-10-26, measured on the arm). The check sent `FF FF 01 04 02 38 02 BE`, a read of 2 bytes at register 56 of servo 1. The ESP32 printed `[CB] id=0x01 cmd=2 len=4`, so it received the frame. No reply came before the check ended, about 2.5 s later. So `ReadServoPosition` is not usable through this board. Read positions with command 65 or from the pose stream instead. Whether the ESP32 passes the frame to the servo bus at all, and only drops the reply, is still **unconfirmed**.
 
 ### Text lines
 
@@ -345,9 +356,22 @@ The firmware also prints plain text on the same port. A chunk is whatever one re
 
 The text bytes also go into the frame buffer. The frame parser then drops them one byte at a time, because they do not start with `FF FF`. A chunk that holds text and a frame together contains `FF`, so the app shows none of its text. The camera calibration widget reads lines that contain `[校准]` ("calibration") to get the camera's pixel error (`ai_calibration_widget: AICalibrationWidget.process_line`). A library must expect text and frames mixed in one byte stream.
 
+#### Debug lines
+
+The firmware prints a debug line for every frame it receives, from any id (2026-10-26, measured on the arm). The line gives the id in hex and the command and length bytes in decimal:
+
+```text
+[CB] id=0xFF cmd=65 len=2
+[CB] id=0x01 cmd=2 len=4
+```
+
+The second is the line for a servo read, so `cmd` there is the Feetech instruction. The line comes before the reply. After the reply to command 1, the firmware also prints the versions as text, `[FW] ESP32=1.0.1 AT32=1.0.2`. Both lines often arrive in the same read as frame bytes.
+
 ### The position stream
 
-The app never polls for the pose on a timer. It asks for command 11 only when you press **Get** or switch to the coordinate page. The 3D view still updates whenever a command 11 frame arrives. This suggests the arm sends command 11 frames on its own, but it is **unconfirmed**. How often it sends them is also **unconfirmed**.
+The app never polls for the pose on a timer. It asks for command 11 only when you press **Get** or switch to the coordinate page. The 3D view still updates whenever a command 11 frame arrives.
+
+The arm sends a command 11 frame from id `FF` about every 200 ms, 5 times a second, without any request (2026-10-26, measured on the arm). The stream runs from the moment the port opens. Each frame has 24 data bytes, the same layout as the reply to command 11, so a reader cannot tell a streamed frame from a reply. In 4.4 s the arm sent 22 streamed frames, and the replies to the other commands came between them. While the arm stood still, servos 5 and 6 read 2047 or 2048 from frame to frame. Whether any command turns the stream on or off is still **unconfirmed**.
 
 ## What the app sends when it connects
 
@@ -404,6 +428,18 @@ The servo page shows a different angle. `servo_tab: ServoControlWidget.pos_to_an
 
 The 3D view does not start at `SERVO_CENTER`. `Arm3DWidget.__init__` sets `_servo_home` to 2048, 2088, 1198, 1238, 2048, 2048 and draws that pose until the first pose frame arrives (`Arm3DWidget._on_coord_updated`). Servo 2 is 2088 there, 40 counts past its center of 2048. So the model starts with joint 2 at about -3.5°, which is 40 times 0.087890625 times the sign -1. The same numbers fill the servo labels under the 3D view. Whether 2088 is the real rest pose of servo 2 is **unconfirmed**.
 
+### What command 65 reports
+
+The angles in a command 65 reply match neither formula above (2026-10-26, measured on the arm):
+
+| Servo | 1 | 2 | 3 | 4 | 5 | 6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Count | 2029 | 2078 | 2032 | 2113 | 2047 | 2048 |
+| Angle the arm sent | -1.6 | 92.6 | -91.4 | -5.7 | 0.0 | 0.0 |
+| Servo page formula | -1.7 | 2.6 | -1.4 | 5.7 | -0.1 | 0.0 |
+
+These fit the servo page formula with 90° added for servo 2, 90° taken away for servo 3, the sign flipped for servo 4, and the result cut toward zero to tenths of a degree. That fit is a guess from one reading. More poses would settle it.
+
 ## How the facts were checked
 
 The script unpacks the bundle with pyinstxtractor-ng and decompiles with decompyle3. decompyle3 could not rebuild some functions. Those include `CommManager.rx_loop`, `CommManager._connect_serial_worker`, the Wi-Fi connect and scan helpers, `ServoTab.flush_pending_servo_cmds`, and `SystemTab.set_buzzer`. Facts about those functions come from their Python 3.8 bytecode listings, which the script writes next to the decompiled code.
@@ -416,11 +452,11 @@ The frames in [`tests/fixtures/golden_frames.json`](../tests/fixtures/golden_fra
 
 These need a real arm, a serial capture, or the firmware to settle:
 
-1. Does opening the port reset the ESP32, and which DTR and RTS states prevent it?
+1. Does opening the port reset the ESP32, and which DTR and RTS states prevent it? **Answered 2026-10-26, measured on the arm.** With DTR and RTS off, opening the port does not reset it. Whether other line states do is still open.
 2. Which host baud rates does the firmware accept, besides 1,000,000?
-3. Does the arm send command 11 frames on its own? How often, and does any command turn the stream on or off?
-4. Does the ESP32 forward every frame with id 1 to 253 to the servo bus? Does it forward servo replies back unchanged?
-5. Do arm replies carry a correct checksum? The app never checks.
+3. Does the arm send command 11 frames on its own? How often, and does any command turn the stream on or off? **Answered in part 2026-10-26, measured on the arm.** Yes, about every 200 ms, with no request. Whether any command turns the stream on or off is still open.
+4. Does the ESP32 forward every frame with id 1 to 253 to the servo bus? Does it forward servo replies back unchanged? **Answered 2026-10-26, measured on the arm.** The ESP32 receives a servo read from servo 1, but no reply comes back. Whether the frame reaches the servo bus is still open.
+5. Do arm replies carry a correct checksum? The app never checks. **Answered 2026-10-26, measured on the arm.** Yes, every frame the arm sent had a correct checksum.
 6. What are the units of the claw value, the servo acceleration, and the AprilTag offset?
 7. Which `unknown` commands store their setting: 18, 30, 31, 33, 36, 45, 62, and the teach commands 120 to 123, 126, and 128 to 131, 134?
 8. What do the defined but unsent commands do, and what params do they take? This includes 54 `CMD_ARM_RESET` and 68 `CMD_LEROBOT_MODE`.
