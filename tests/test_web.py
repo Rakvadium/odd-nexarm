@@ -154,8 +154,8 @@ def test_a_move_that_lands_just_after_an_idle_stop_is_busy_and_the_hold_still_ru
             except Busy as error:
                 late.append(str(error))
 
-        mover = getattr(session, "_mover")
-        safe_arm = getattr(session, "_arm")
+        mover = session._mover  # pyright: ignore[reportPrivateUsage]
+        safe_arm = session._arm  # pyright: ignore[reportPrivateUsage]
         hold = safe_arm.hold
 
         def slow_hold() -> None:
