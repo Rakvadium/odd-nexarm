@@ -65,6 +65,32 @@ def test_a_move_starts_from_a_sagged_servos_goal_and_where_gives_the_goal_not_th
     )
 
 
+def test_a_lifted_elbow_resting_41_short_of_each_goal_finishes_a_180_count_move_without_waiting_or_refusal() -> None:
+    arm, safe, mover = travelling()
+    arm.sag[2] = 41
+    safe.hold()
+    safe.listen(0.5)
+    started = time.monotonic()
+    finished = mover.move((None, None, 2212, None, None, None), 0.6)
+    took = time.monotonic() - started
+    assert (finished, arm.received[6:], arm.positions[2], mover.where()) == (
+        True,
+        [move(3, 2092, speed=300), move(3, 2152, speed=300), move(3, 2212, speed=300)],
+        2171,
+        (2029, 2078, 2212, 2113, 2047, 2048),
+    )
+    assert took < 1.0
+
+
+def test_where_gives_the_reading_of_a_servo_pushed_80_counts_off_its_goal() -> None:
+    arm, safe, mover = travelling()
+    safe.hold()
+    safe.listen(0.1)
+    arm.positions[2] -= 80
+    safe.listen(0.1)
+    assert mover.where() == (2029, 2078, 1952, 2113, 2047, 2048)
+
+
 def test_a_target_outside_a_safe_range_is_refused_before_anything_is_sent() -> None:
     arm, _, mover = travelling()
     with pytest.raises(Refused) as raised:

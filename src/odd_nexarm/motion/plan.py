@@ -5,19 +5,13 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from odd_nexarm.protocol import MoveServo, PerServo
-from odd_nexarm.safety import Limits
+from odd_nexarm.safety import Limits, settled_goal
 
 type Target = PerServo[int | None]
 """A count for each servo to go to, servo 1 first. None leaves that servo where it is."""
 
 CHUNK_COUNTS = 60
-"""The furthest one chunk takes a servo from its last goal."""
-AT_GOAL_COUNTS = 30
-"""A servo that reads this close to its goal is there. The real elbow rests about 17 counts short of every goal.
-
-The next chunk goes out only once each moving servo is this close, so a chunk lands at most
-`CHUNK_COUNTS + AT_GOAL_COUNTS`, 90, from what the servo reads. The safety layer refuses a step over 100.
-"""
+"""The furthest one chunk takes a servo from its last goal. The safety layer refuses a step over 100 from it."""
 MOVE_ACCELERATION = 20
 MIN_SPEED = 10
 """The slowest speed the app sends, and the lowest the wire format takes."""
@@ -54,16 +48,9 @@ def out_of_range(target: Target, limits: Limits) -> str | None:
 
 
 def here(reading: PerServo[int], goals: Mapping[int, int]) -> PerServo[int]:
-    """Where each servo is, as a count to send it: its last goal if it reads within `AT_GOAL_COUNTS` of it, else
-    its reading.
-
-    A loaded servo rests short of its goal, and that gap holds its weight. Sending its reading back as a goal would
-    let it sag by the gap again, so a move starts from, and a recorded pose stores, the goal.
-    """
-    return per_servo(
-        goal if (goal := goals.get(servo)) is not None and abs(goal - count) <= AT_GOAL_COUNTS else count
-        for servo, count in enumerate(reading, start=1)
-    )
+    """Where each servo is, as a count to send it, by `settled_goal`. A move starts from it, and a recorded pose
+    stores it, so a loaded servo's goal is kept and it does not sag again."""
+    return per_servo(settled_goal(goals.get(servo), count) for servo, count in enumerate(reading, start=1))
 
 
 def speed(counts: int, seconds: float, limits: Limits) -> int:

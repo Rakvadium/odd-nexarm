@@ -291,7 +291,7 @@ def test_a_first_hold_sag_over_30_counts_stops_before_the_second_hold(
 def test_a_hold_to_the_reported_count_lets_a_sagging_elbow_drop_again_and_fails_stage_1(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(safety, "HOLD_SETTLED_COUNTS", 0)
+    monkeypatch.setattr(safety, "SETTLED_COUNTS", 0)
     arm = elbow_sags(17)
     printed = run(arm, tmp_path, capsys, answer="")
     assert (
