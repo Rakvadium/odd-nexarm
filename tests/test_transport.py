@@ -69,3 +69,17 @@ def test_recording_logs_each_write_and_each_read_that_returned_bytes() -> None:
     assert [line.split(" ms  ")[1] for line in lines] == ["tx  FF FF FF 02 02 FC", "rx  FF FF FF 04 02 E8 1C F6"]
     assert 0 <= milliseconds[0] <= milliseconds[1] < 100
     assert arm.closed is True
+
+
+class BrokenCable(FakeArm):
+    def write(self, data: bytes) -> None:
+        raise OSError("write timeout")
+
+
+def test_recording_logs_a_failed_write_as_failed_not_as_sent() -> None:
+    recording = RecordingTransport(BrokenCable())
+    with pytest.raises(OSError):
+        recording.write(encode(ReadBattery()))
+    assert [line.split(" ms  ")[1] for line in recording.log_text().splitlines()] == [
+        "tx failed (OSError('write timeout'))  FF FF FF 02 02 FC"
+    ]
