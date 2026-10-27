@@ -8,6 +8,7 @@ import hardware_check_move
 import pytest
 from hardware_check_move import MoveGuard, run_check
 
+from odd_nexarm import safety
 from odd_nexarm.fake_arm import FakeArm
 from odd_nexarm.protocol import (
     ARM_ADDRESS,
@@ -40,16 +41,6 @@ class NoServoBus(FakeArm):
             super().write(data)
         else:
             self.received.append(decode_command(data))
-
-
-class Sagging(FakeArm):
-    """Servo 2 settles 4 counts below every goal it gets, as a joint might under the arm's weight."""
-
-    def write(self, data: bytes) -> None:
-        super().write(data)
-        command = self.received[-1]
-        if isinstance(command, MoveServo) and command.servo == 2:
-            self.positions[1] -= 4
 
 
 class Bumped(FakeArm):
@@ -97,6 +88,13 @@ def streaming[A: FakeArm](arm: A) -> A:
     return arm
 
 
+def elbow_sags(sag: int) -> FakeArm:
+    """A streaming arm whose elbow, servo 3, settles `sag` counts below every goal. The real one settled 16 to 18."""
+    arm = streaming(FakeArm(pose_interval_s=0.05))
+    arm.sag[2] = sag
+    return arm
+
+
 def run(arm: FakeArm, tmp_path: Path, capsys: pytest.CaptureFixture[str], answer: str = "yes") -> str:
     """Run the check against `arm` with short waits, answering `answer` at the stage 2 prompt, and return what it
     printed. Fails if it prompts when `answer` is empty."""
@@ -123,7 +121,13 @@ Listening 0.2 s before sending anything.
   Start         2029  2078  2032  2113  2047  2048
 Sending a hold, every servo to its start count at speed 100 and acceleration 20.
 Listening 0.2 s.
-  After hold    2029  2078  2032  2113  2047  2048
+  After hold 1  2029  2078  2015  2113  2047  2048
+  Drift            0     0   -17     0     0     0
+A servo may settle up to 30 counts on the first hold. A loaded joint rests short
+of its goal, and that gap is what holds its weight.
+Sending the hold again. Each servo should stay where the first hold left it.
+Listening 0.2 s.
+  After hold 2  2029  2078  2015  2113  2047  2048
   Drift            0     0     0     0     0     0
 Trying three commands the safety layer must refuse.
   Refused MoveServo(servo=5, acceleration=20, position=2547, speed=100), because servo 5 target 2547 is 500 counts \
@@ -134,7 +138,7 @@ from its current 2047, over the step limit of 100.
 Stage 1 passed.
 
 Stage 2 first reads the arm again, and stops without sending anything if a servo moved more than 3 counts
-since the hold. Then it moves servo 5, the wrist roll, 20 counts from where it reads, which is 2047 to 2067
+since the second hold. Then it moves servo 5, the wrist roll, 20 counts from where it reads, which is 2047 to 2067
 if nothing moved, at speed 100 and acceleration 20. That twists the gripper about 2 degrees. It waits 0.2 s,
 then moves servo 5 back to 2047 the same way and waits 0.2 s more. No other servo gets a command.
 
@@ -142,21 +146,23 @@ Type yes to go on: yes
 """
 
 
-def test_both_stages_pass_on_an_arm_that_holds_and_moves(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    arm = streaming(FakeArm(pose_interval_s=0.05))
+def test_both_stages_pass_on_an_arm_whose_elbow_sags_17_counts_as_the_real_one_did(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arm = elbow_sags(17)
     assert run(arm, tmp_path, capsys) == (
         STAGE_1
         + f"""\
 Stage 2. Tiny move.
 Listening 0.2 s for a fresh pose.
-  Before move   2029  2078  2032  2113  2047  2048
+  Before move   2029  2078  2015  2113  2047  2048
 Moving servo 5 to 2067.
 Listening 0.2 s.
   Servo 5 came closest to its target 2067 at 2067.
 Moving servo 5 back to 2047.
 Listening 0.2 s.
   Servo 5 ended at 2047. Its start was 2047.
-The furthest each servo read from its start in any pose while servo 5 moved:
+The furthest each servo read from its count before the move in any pose while servo 5 moved:
   Servo            1     2     3     4     5     6
   Furthest         0     0     0     0    20     0
 Stage 2 passed.
@@ -170,8 +176,14 @@ Summary
 Saved every byte sent and received to {tmp_path / "move.txt"}
 """
     )
-    assert arm.received == [*HOLD, move(5, 2067), move(5, 2047)]
+    assert arm.received == [*HOLD, *HOLD, move(5, 2067), move(5, 2047)]
     assert [line.split(" ms  ")[1] for line in (tmp_path / "move.txt").read_text().splitlines() if " tx " in line] == [
+        "tx  FF FF 01 0A 03 29 14 ED 07 00 00 64 00 5C",
+        "tx  FF FF 02 0A 03 29 14 1E 08 00 00 64 00 29",
+        "tx  FF FF 03 0A 03 29 14 F0 07 00 00 64 00 57",
+        "tx  FF FF 04 0A 03 29 14 41 08 00 00 64 00 04",
+        "tx  FF FF 05 0A 03 29 14 FF 07 00 00 64 00 46",
+        "tx  FF FF 06 0A 03 29 14 00 08 00 00 64 00 43",
         "tx  FF FF 01 0A 03 29 14 ED 07 00 00 64 00 5C",
         "tx  FF FF 02 0A 03 29 14 1E 08 00 00 64 00 29",
         "tx  FF FF 03 0A 03 29 14 F0 07 00 00 64 00 57",
@@ -194,7 +206,7 @@ def test_writes_that_never_reach_a_servo_fail_stage_2(tmp_path: Path, capsys: py
         "  Did the other servos stay still? yes",
         "  Did servo 5 return to its start? not shown (servo 5 never left its start)",
     ]
-    assert arm.received == [*HOLD, move(5, 2067), move(5, 2047)]
+    assert arm.received == [*HOLD, *HOLD, move(5, 2067), move(5, 2047)]
 
 
 def test_a_servo_that_moves_during_the_prompt_stops_stage_2_before_it_sends(
@@ -215,7 +227,7 @@ def test_a_servo_that_moves_during_the_prompt_stops_stage_2_before_it_sends(
         "  Did the other servos stay still? not run (servo 5 moved +80 after the hold)",
         "  Did servo 5 return to its start? not run (servo 5 moved +80 after the hold)",
     ]
-    assert arm.received == HOLD
+    assert arm.received == [*HOLD, *HOLD]
 
 
 def test_a_servo_that_swings_and_comes_back_mid_move_fails_stage_2(
@@ -229,7 +241,7 @@ def test_a_servo_that_swings_and_comes_back_mid_move_fails_stage_2(
         "  Did the other servos stay still? no (servo 1 moved +100)",
         "  Did servo 5 return to its start? yes",
     ]
-    assert arm.received == [*HOLD, move(5, 2067), move(5, 2047)]
+    assert arm.received == [*HOLD, *HOLD, move(5, 2067), move(5, 2047)]
 
 
 def test_a_nudge_that_shows_only_after_the_return_is_sent_counts_as_leaving(
@@ -246,16 +258,29 @@ def test_a_nudge_that_shows_only_after_the_return_is_sent_counts_as_leaving(
     ]
 
 
-def test_a_drift_over_3_counts_stops_before_stage_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    arm = streaming(Sagging(pose_interval_s=0.05))
+def test_a_first_hold_sag_of_30_counts_passes_stage_1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    arm = elbow_sags(30)
+    printed = run(arm, tmp_path, capsys, answer="y")
+    assert (
+        "  After hold 2  2029  2078  2002  2113  2047  2048\n  Drift            0     0     0     0     0     0\n"
+        in (printed)
+    )
+    assert summary(printed)[0] == "  Did the hold keep the arm still? yes"
+    assert arm.received == [*HOLD, *HOLD]
+
+
+def test_a_first_hold_sag_over_30_counts_stops_before_the_second_hold(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arm = elbow_sags(31)
     printed = run(arm, tmp_path, capsys, answer="")
     assert (
-        "  After hold    2029  2074  2032  2113  2047  2048\n  Drift            0    -4     0     0     0     0\n"
+        "  After hold 1  2029  2078  2001  2113  2047  2048\n  Drift            0     0   -31     0     0     0\n"
         in (printed)
     )
     assert "Stage 1 did not pass, so stage 2 does not run.\n" in printed
     assert summary(printed) == [
-        "  Did the hold keep the arm still? no (a servo drifted more than 3 counts)",
+        "  Did the hold keep the arm still? no (on the first hold, servo 3 moved -31)",
         "  Did servo writes reach the servo? not run (stage 1 did not pass)",
         "  Did the other servos stay still? not run (stage 1 did not pass)",
         "  Did servo 5 return to its start? not run (stage 1 did not pass)",
@@ -263,12 +288,26 @@ def test_a_drift_over_3_counts_stops_before_stage_2(tmp_path: Path, capsys: pyte
     assert arm.received == HOLD
 
 
+def test_a_hold_to_the_reported_count_lets_a_sagging_elbow_drop_again_and_fails_stage_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(safety, "HOLD_SETTLED_COUNTS", 0)
+    arm = elbow_sags(17)
+    printed = run(arm, tmp_path, capsys, answer="")
+    assert (
+        "  After hold 2  2029  2078  1998  2113  2047  2048\n  Drift            0     0   -17     0     0     0\n"
+        in (printed)
+    )
+    assert summary(printed)[0] == "  Did the hold keep the arm still? no (on the second hold, servo 3 moved -17)"
+    assert arm.received == [*HOLD, *HOLD[:2], move(3, 2015), *HOLD[3:]]
+
+
 def test_any_answer_but_yes_stops_before_stage_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     arm = streaming(FakeArm(pose_interval_s=0.05))
     printed = run(arm, tmp_path, capsys, answer="y")
     assert "Type yes to go on: y\nStopped before stage 2. Nothing more was sent.\n" in printed
     assert summary(printed)[1] == "  Did servo writes reach the servo? not run (you stopped before stage 2)"
-    assert arm.received == HOLD
+    assert arm.received == [*HOLD, *HOLD]
 
 
 def test_an_arm_that_sends_no_pose_gets_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -297,9 +336,9 @@ def guarded(servo_5_reads: int) -> tuple[FakeArm, MoveGuard]:
     [
         (2047, ReadBattery(), True),
         (2047, move(5, 2070, speed=200, acceleration=50), True),
-        (2047, move(5, 2024), True),
-        (2047, move(5, 2071), False),
-        (2047, move(5, 2023), False),
+        (2047, move(5, 2022), True),
+        (2047, move(5, 2073), False),
+        (2047, move(5, 2021), False),
         (2067, move(5, 2072), True),
         (2067, move(5, 2073), False),
         (2047, move(1, 2029, speed=201), False),
@@ -319,12 +358,12 @@ def test_the_guard_passes_reads_and_small_slow_moves_near_the_start(
     assert arm.received == ([command] if allowed else [])
 
 
-def test_the_guard_refuses_a_move_near_the_start_that_is_more_than_23_counts_from_the_newest_pose() -> None:
-    arm, guard = guarded(2045)
+def test_the_guard_refuses_a_move_near_the_start_that_is_more_than_33_counts_from_the_newest_pose() -> None:
+    arm, guard = guarded(2015)
     with pytest.raises(PermissionError):
-        guard.write(encode(move(5, 2069)))
-    guard.write(encode(move(5, 2068)))
-    assert arm.received == [move(5, 2068)]
+        guard.write(encode(move(5, 2049)))
+    guard.write(encode(move(5, 2048)))
+    assert arm.received == [move(5, 2048)]
 
 
 def test_the_guard_passes_no_move_before_the_start_is_known() -> None:

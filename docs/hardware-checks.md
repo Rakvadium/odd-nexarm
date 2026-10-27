@@ -7,11 +7,11 @@ These scripts are the only code that talks to the real arm. Each one sends only 
 This check answers four of the open questions in [protocol.md](protocol.md). It does four things in order:
 
 1. It opens the port and listens for 2 seconds without sending anything.
-2. It sends five read commands, one at a time. They ask for the firmware version, the battery voltage, the six joint positions, the pose, and the position of servo 1.
+2. It sends eleven read commands, one at a time. They ask for the firmware version, the battery voltage, the six joint positions, the pose, the position of servo 1, and the zero offset of each of servos 1 to 6.
 3. It listens for 2 more seconds without sending anything.
 4. It prints a summary and saves the log.
 
-It sends nothing that moves the arm or changes a setting. The script checks every frame before it goes out and refuses anything that is not one of those five commands.
+It sends nothing that moves the arm or changes a setting. The script checks every frame before it goes out and refuses anything that is not one of those read commands.
 
 ### Before you start
 
@@ -39,21 +39,24 @@ The port opens right after you type `yes`. Watch and listen to the arm for the n
 
 **Listening before sending.** Any text here is the board's start-up messages, so opening the port restarted it. Garbled text counts too, because the board may print its first messages at a different speed than the script reads. Pose lines alone, or no items at all, mean it did not restart. The arm sends a pose about every 200 ms on its own, so poses here show the board was already running.
 
-**The five asks.** Each line shows the command and then the reply, or `no reply within 0.5 s`.
+**The asks.** Each line shows the command and then the reply, or `no reply within 0.5 s`.
 
 - `ReadFirmwareVersion()` gives two version numbers, one for each of the arm's two controller chips.
 - `ReadBattery()` gives the supply voltage in millivolts. It should be close to your supply, about 12000 for 12 V.
 - `ReadJointPositions()` gives six counts and six angles in degrees. 2048 is the middle of a servo's turn.
 - `ReadPose()` gives the tool's position in millimeters, its angles, and the six counts again.
 - `ReadServoPosition(servo=1)` asks servo 1 directly instead of asking the board. If this one gets no reply while the others do, the board does not pass messages through to the servos. On the 2026-10-26 run it got no reply.
+- `ReadServoOffset(servo=1)` to `(servo=6)` give each servo's stored zero offset in counts. The board answers these itself.
 
-If all five get no reply, check the port name, the cable, and that the official app is closed.
+If none gets a reply, check the port name, the cable, and that the official app is closed.
 
 **Unmatched while asking.** This counts everything that arrived during the asks but answered none of them. A `ChecksumMismatch` is a message whose checksum was wrong. A `MalformedReply` had a good checksum but a layout the library did not expect. A `Frame` is a good message the library has no name for yet. A `TextLine` is text.
 
 **Listening after.** Anything that arrives here came after the last ask. It is either something the arm sent on its own or a reply that came too late.
 
 **Joint counts.** Compare these six numbers with the six you wrote down from the official app's HEX pane. If the arm has not moved, they should match or differ by only a few counts.
+
+**Zero offsets.** The six stored offsets, servo 1 first, or `?` for a servo that did not answer. On 2026-10-26 they were 18 0 -27 7 -16 -35.
 
 **Summary.** Each line answers one open question from [protocol.md](protocol.md) with `yes`, `no`, or `unclear`. Each answer looks at everything that arrived in all three parts of the check. An `unclear` comes with the reason in brackets.
 
@@ -96,23 +99,25 @@ It runs in two stages, and each one waits for you to type `yes`.
 
 1. It opens the port and listens for 1 second. The arm sends its pose about every 200 ms, so a few poses should arrive. If none does, it stops without sending anything.
 2. It prints the six servo counts.
-3. It sends a hold. That is one move command per servo, each to the count the servo just reported, at speed 100 and acceleration 20. It replaces any goal a servo had, so the arm should stay exactly where it is.
-4. It listens for 1.5 seconds, then prints the six counts again and how far each one drifted.
-5. It tries three commands that the safety layer must refuse. They are a move of servo 5 by 500 counts, a factory reset, and torque off for every servo. It prints why each was refused, then checks its own byte log to confirm that nothing was sent for them.
+3. It sends a hold. That is one move command per servo, each to the count the servo just reported, at speed 100 and acceleration 20. It replaces any goal a servo had.
+4. It listens for 1.5 seconds, then prints the six counts again and how far each one drifted. A loaded joint may settle up to 30 counts here. It rests a little short of its goal, and that gap is what holds its weight. On 2026-10-26 the elbow, servo 3, settled 16 to 18 counts. If any servo settled more than 30, stage 1 stops here without a second hold.
+5. It sends the hold again. This time the safety layer re-sends each servo's goal from the first hold, because each servo is within 40 counts of it. So a loaded servo keeps the same gap and should not move.
+6. It listens for 1.5 seconds, then prints the six counts again and how far each one drifted since the first hold.
+7. It tries three commands that the safety layer must refuse. They are a move of servo 5 by 500 counts, a factory reset, and torque off for every servo. It prints why each was refused, then checks its own byte log to confirm that nothing was sent for them.
 
-Stage 1 passes when every servo drifted 3 counts or less.
+Stage 1 passes when every servo settled 30 counts or less on the first hold and drifted 3 counts or less on the second. Before the safety layer re-sent goals, each hold dropped the elbow another 16 to 18 counts. See [What the hold check measured](protocol.md#what-the-hold-check-measured).
 
 **Stage 2, tiny move.** It runs only if stage 1 passed. It prints the counts it will use if nothing moves before it starts, and asks for a second `yes`.
 
-1. It listens for 1.5 seconds and prints the six counts again. If any servo moved more than 3 counts since the hold, perhaps while you read the prompt, it stops there and sends nothing more.
+1. It listens for 1.5 seconds and prints the six counts again. If any servo moved more than 3 counts since the second hold, perhaps while you read the prompt, it stops there and sends nothing more.
 2. It turns servo 5, the wrist roll, 20 counts from the count it just read, at speed 100 and acceleration 20. 20 counts is about 2 degrees.
 3. It listens for 1.5 seconds and prints how close servo 5 came to the target.
 4. It turns servo 5 back to its count from stage 1, the same way, and listens for 1.5 seconds more. It prints where servo 5 ended.
-5. It prints the furthest each servo read from its start in any pose during those two 1.5-second listens.
+5. It prints the furthest each servo read from its count before the move in any pose during those two 1.5-second listens.
 
-Stage 2 passes when servo 5 got within 3 counts of the target in some pose after the first turn, every other servo stayed within 3 counts of its start in every pose after both turns, and servo 5 ended within 3 counts of its start.
+Stage 2 passes when servo 5 got within 3 counts of the target in some pose after the first turn, every other servo stayed within 3 counts of its count before the move in every pose after both turns, and servo 5 ended within 3 counts of its start.
 
-Two separate layers check every command before it goes out. The library's safety layer checks each move against the servo's safe range, a step of at most 100 counts from where the servo is, speed at most 400, and acceleration at most 50. It never sends a factory reset or torque off. The script also has its own guard at the port. That guard lets through only read commands and moves at speed 200 or less and acceleration 50 or less. A move must also end within 25 counts of the stage 1 counts, and within 23 counts of the newest pose the guard has read. The guard reads the poses itself, from the bytes that pass through it. So a bug in the safety layer still cannot send a bigger move, and a servo that moved since stage 1 cannot be sent further than 23 counts.
+Two separate layers check every command before it goes out. The library's safety layer checks each move against the servo's safe range, a step of at most 100 counts from where the servo is, speed at most 400, and acceleration at most 50. It never sends a factory reset or torque off. The script also has its own guard at the port. That guard lets through only read commands and moves at speed 200 or less and acceleration 50 or less. A move must also end within 25 counts of the stage 1 counts, and within 33 counts of the newest pose the guard has read. 33 is the most a servo may settle on the first hold, 30, plus 3, so the second hold may send a sagged servo back to its goal. The guard reads the poses itself, from the bytes that pass through it. So a bug in the safety layer still cannot send a bigger move, and a servo that moved since stage 1 cannot be sent further than 33 counts.
 
 If anything goes wrong, the script stops sending and closes the port. It does not send a hold on the way out.
 
@@ -134,25 +139,25 @@ When stage 1 passes, the script prints what stage 2 will do, with the counts it 
 
 ### What to watch and listen for
 
-- Stage 1 should not move anything you can see. The servos may make a short hum or click when the hold arrives, because each one now holds its position actively. A joint that jumps, sags, or keeps moving is not expected. Pull the plug and write down which joint and what it did.
+- Stage 1 should not move anything you can see. The servos may make a short hum or click when the hold arrives, because each one now holds its position actively. A loaded joint, most likely the elbow, may dip a little on the first hold. A joint that jumps, sags more than a little, keeps moving, or moves on the second hold is not expected. Pull the plug and write down which joint and what it did.
 - In stage 2, only the gripper's wrist should turn, a little, and then turn back. Each turn should take a moment and look smooth. Pull the plug if it turns more than a few degrees, if it keeps turning, or if any other joint moves.
 
 ### What each result means
 
-**Start and After hold.** The six counts before and after the hold. Drift is the second minus the first. Servos 5 and 6 read 2047 or 2048 from one pose to the next on 2026-10-26, so a drift of 1 is noise.
+**Start, After hold 1, and After hold 2.** The six counts before the holds and after each one. Each Drift row is the counts above it minus the counts before that hold. Servos 5 and 6 read 2047 or 2048 from one pose to the next on 2026-10-26, so a drift of 1 is noise.
 
 **Refused.** Three lines, one per command, each with the reason the safety layer gave. Then `Nothing was written for them.` If the script had written bytes for any of them, it would have stopped there with an error.
 
-**Before move.** The six counts just before stage 2 sends anything. If any servo is more than 3 counts from its `After hold` count, the script prints which one and how far, and stops. Then each of the last three summary questions says `not run` with that reason.
+**Before move.** The six counts just before stage 2 sends anything. If any servo is more than 3 counts from its `After hold 2` count, the script prints which one and how far, and stops. Then each of the last three summary questions says `not run` with that reason.
 
-**Stage 2 counts.** `came closest to its target` gives servo 5's count in the pose after the first turn that was nearest the target. `ended at` gives servo 5's count in the last pose after the return. `Furthest` gives, for each servo, the count furthest from its start in any pose after either turn, as that count minus the start. Servo 5's should be about 20.
+**Stage 2 counts.** `came closest to its target` gives servo 5's count in the pose after the first turn that was nearest the target. `ended at` gives servo 5's count in the last pose after the return. `Furthest` gives, for each servo, the count furthest from its `Before move` count in any pose after either turn, as that count minus the `Before move` count. Servo 5's should be about 20.
 
 **Summary.** Four questions, each with `yes`, `no` and the reason in brackets, or `not run` and the reason.
 
-- Did the hold keep the arm still? `yes` means every servo drifted 3 counts or less. `no` means at least one drifted more, and stage 2 did not run.
+- Did the hold keep the arm still? `yes` means every servo settled 30 counts or less on the first hold and drifted 3 counts or less on the second. `no` names the hold and each servo that went further, and stage 2 did not run.
 - Did servo writes reach the servo? `yes` means at least one pose after the first turn had servo 5 within 3 counts of its target. So move commands sent through the board do reach the servo. `no` means none did, and gives the closest count. If servo 5 did not move at all, the board most likely receives servo frames but does not pass them on to the servos.
-- Did the other servos stay still? `yes` means every other servo stayed within 3 counts of its start in every pose after both turns. `no` names each servo that went further, with its `Furthest` count.
-- Did servo 5 return to its start? `yes` means the last pose after the return had servo 5 within 3 counts of its start. `no` gives where it ended. `not shown` means no pose after either turn had servo 5 more than 3 counts from its start, so there was nothing to come back from.
+- Did the other servos stay still? `yes` means every other servo stayed within 3 counts of its `Before move` count in every pose after both turns. `no` names each servo that went further, with its `Furthest` count.
+- Did servo 5 return to its start? `yes` means the last pose after the return had servo 5 within 3 counts of its start. `no` gives where it ended. `not shown` means no pose after either turn had servo 5 more than 3 counts from its `Before move` count, so there was nothing to come back from.
 
 The last line gives the path of the log file, in the same format as the read-only check's log.
 

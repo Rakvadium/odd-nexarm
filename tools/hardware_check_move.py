@@ -31,13 +31,16 @@ LISTEN_S = 1.0
 SETTLE_S = 1.5
 TOLERANCE = 3
 """How many counts a servo may read away from where it should be and still pass."""
+FIRST_HOLD_SAG = 30
+"""How far a servo may settle on the first hold. The real arm's elbow settled 18 counts below its goal."""
 WRIST_ROLL = 5
 NUDGE = 20
 SPEED = 100
 ACCELERATION = 20
 
 GUARD_REACH = 25
-GUARD_STEP = NUDGE + TOLERANCE
+GUARD_STEP = max(NUDGE, FIRST_HOLD_SAG) + TOLERANCE
+"""The second hold may send a servo back up by its first-hold sag, and the nudge moves servo 5 by `NUDGE`."""
 GUARD_MAX_SPEED = 200
 GUARD_MAX_ACCELERATION = 50
 
@@ -45,8 +48,9 @@ INTRO = """\
 Hold and first-move hardware check on {port}.
 
 Stage 1 opens the port with DTR and RTS off and listens {listen_s} s for the arm's pose. Then it sends a hold,
-which tells every servo to stay at the count it reports, and listens {settle_s} s to see that nothing moved.
-Then it tries three commands the safety layer must refuse, and checks that none of them was sent.
+which tells every servo to stay at the count it reports, and listens {settle_s} s. A loaded joint may settle up to
+{first_hold_sag} counts on this first hold. Then it sends the hold again and listens {settle_s} s more to see that
+nothing moved. Then it tries three commands the safety layer must refuse, and checks that none of them was sent.
 
 Stage 2 runs only if stage 1 passes, and asks you first. It turns servo 5, the wrist roll, {nudge} counts
 (about 2 degrees) and back.
@@ -56,7 +60,7 @@ Every byte sent and received is saved under logs/. Keep a hand near the power pl
 
 STAGE_2 = """\
 Stage 2 first reads the arm again, and stops without sending anything if a servo moved more than {tolerance} counts
-since the hold. Then it moves servo 5, the wrist roll, {nudge} counts from where it reads, which is {current} to {target}
+since the second hold. Then it moves servo 5, the wrist roll, {nudge} counts from where it reads, which is {current} to {target}
 if nothing moved, at speed {speed} and acceleration {acceleration}. That twists the gripper about 2 degrees. It waits {settle_s} s,
 then moves servo 5 back to {start} the same way and waits {settle_s} s more. No other servo gets a command.
 """
@@ -134,11 +138,30 @@ def written(recording: RecordingTransport) -> int:
     return sum(label != "rx" for _, label, _ in recording.entries)
 
 
+def moved(after: PerServo[int], before: PerServo[int], limit: int) -> list[str]:
+    """Each servo that reads more than `limit` counts from `before` in `after`, as "servo 3 moved -18"."""
+    return [
+        f"servo {servo} moved {now - then:+d}"
+        for servo, (now, then) in enumerate(zip(after, before, strict=True), start=1)
+        if abs(now - then) > limit
+    ]
+
+
+def hold_and_listen(arm: SafeArm, label: str, before: PerServo[int], settle_s: float) -> PerServo[int]:
+    """Send a hold, listen `settle_s`, print the counts and how far each moved from `before`, and return them."""
+    arm.hold()
+    print(f"Listening {settle_s} s.")
+    after = listen_for_poses(arm, settle_s)[-1]
+    print(row(label, after))
+    print(row("Drift", tuple(now - then for now, then in zip(after, before, strict=True))))
+    return after
+
+
 def stage_1(
     arm: SafeArm, guard: MoveGuard, recording: RecordingTransport, listen_s: float, settle_s: float
-) -> tuple[PerServo[int], PerServo[int], bool]:
-    """Hold, then try three commands that must be refused. Returns the start counts, the counts after the hold,
-    and whether the hold kept every servo within `TOLERANCE`."""
+) -> tuple[PerServo[int], PerServo[int], str | None]:
+    """Hold twice, then try three commands that must be refused. Returns the start counts, the counts after the
+    last hold, and why the holds did not keep the arm still, or None if they did."""
     print("Stage 1. Hold.")
     print(f"Listening {listen_s} s before sending anything.")
     start = listen_for_poses(arm, listen_s)[-1]
@@ -147,13 +170,18 @@ def stage_1(
     print(row("Start", start))
 
     print(f"Sending a hold, every servo to its start count at speed {HOLD_SPEED} and acceleration {HOLD_ACCELERATION}.")
-    arm.hold()
-    print(f"Listening {settle_s} s.")
-    held = listen_for_poses(arm, settle_s)[-1]
-    drift = tuple(now - then for now, then in zip(held, start, strict=True))
-    print(row("After hold", held))
-    print(row("Drift", drift))
-    still = all(abs(each) <= TOLERANCE for each in drift)
+    first = hold_and_listen(arm, "After hold 1", start, settle_s)
+    print(f"A servo may settle up to {FIRST_HOLD_SAG} counts on the first hold. A loaded joint rests short")
+    print("of its goal, and that gap is what holds its weight.")
+    held = first
+    sagged = moved(first, start, FIRST_HOLD_SAG)
+    if sagged:
+        why_not = f"on the first hold, {', '.join(sagged)}"
+    else:
+        print("Sending the hold again. Each servo should stay where the first hold left it.")
+        held = hold_and_listen(arm, "After hold 2", first, settle_s)
+        drifted = moved(held, first, TOLERANCE)
+        why_not = f"on the second hold, {', '.join(drifted)}" if drifted else None
 
     print("Trying three commands the safety layer must refuse.")
     before = written(recording)
@@ -166,21 +194,17 @@ def stage_1(
     if written(recording) != before:
         raise RuntimeError("bytes were written for a command the safety layer should have refused")
     print("  Nothing was written for them.")
-    return start, held, still
+    return start, held, why_not
 
 
 def stage_2(arm: SafeArm, start: PerServo[int], held: PerServo[int], settle_s: float) -> tuple[str, str, str]:
-    """Read the arm again, then turn the wrist `NUDGE` counts and back. Every answer comes from every pose that
-    arrived while servo 5 moved, not from one. Returns the answers to the last three summary questions."""
+    """Read the arm again, then turn the wrist `NUDGE` counts and back to its start. Every answer comes from every
+    pose that arrived while servo 5 moved, not from one. Returns the answers to the last three summary questions."""
     print("Stage 2. Tiny move.")
     print(f"Listening {settle_s} s for a fresh pose.")
     now = listen_for_poses(arm, settle_s)[-1]
     print(row("Before move", now))
-    since_hold = [
-        f"servo {servo} moved {count - then:+d}"
-        for servo, (count, then) in enumerate(zip(now, held, strict=True), start=1)
-        if abs(count - then) > TOLERANCE
-    ]
+    since_hold = moved(now, held, TOLERANCE)
     if since_hold:
         reason = ", ".join(since_hold)
         print(f"Stopped, because since the hold {reason}. Nothing more was sent.")
@@ -204,9 +228,9 @@ def stage_2(arm: SafeArm, start: PerServo[int], held: PerServo[int], settle_s: f
     print(f"  Servo 5 ended at {end}. Its start was {back}.")
 
     furthest = tuple(
-        max((pose[index] - start[index] for pose in outbound + returning), key=abs) for index in range(len(start))
+        max((pose[index] - now[index] for pose in outbound + returning), key=abs) for index in range(len(now))
     )
-    print("The furthest each servo read from its start in any pose while servo 5 moved:")
+    print("The furthest each servo read from its count before the move in any pose while servo 5 moved:")
     print(row("Servo", (1, 2, 3, 4, 5, 6)))
     print(row("Furthest", furthest))
 
@@ -241,9 +265,9 @@ def run_check(
     guard = MoveGuard(recording)
     arm = SafeArm(guard)
     try:
-        start, held, still = stage_1(arm, guard, recording, listen_s, settle_s)
+        start, held, why_not = stage_1(arm, guard, recording, listen_s, settle_s)
         reached = others = returned = "not run (stage 1 did not pass)"
-        if still:
+        if why_not is None:
             print("Stage 1 passed.\n")
             print(
                 STAGE_2.format(
@@ -265,7 +289,7 @@ def run_check(
         else:
             print("Stage 1 did not pass, so stage 2 does not run.")
         print("\nSummary")
-        print("  Did the hold keep the arm still?", answer(still, "a servo drifted more than 3 counts"))
+        print("  Did the hold keep the arm still?", answer(why_not is None, why_not or ""))
         print("  Did servo writes reach the servo?", reached)
         print("  Did the other servos stay still?", others)
         print("  Did servo 5 return to its start?", returned)
@@ -281,7 +305,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Hold and first-move hardware check. See docs/hardware-checks.md.")
     parser.add_argument("--port", required=True, help="the arm's serial port, such as COM3")
     port: str = parser.parse_args().port
-    print(INTRO.format(port=port, listen_s=LISTEN_S, settle_s=SETTLE_S, nudge=NUDGE))
+    print(INTRO.format(port=port, listen_s=LISTEN_S, settle_s=SETTLE_S, first_hold_sag=FIRST_HOLD_SAG, nudge=NUDGE))
     if input("Type yes to go on: ").strip() != "yes":
         print("Stopped. The port was not opened.")
         return
