@@ -461,7 +461,7 @@ It also read firmware ESP32 1.0.1 and AT32 1.0.2, and a battery of 12323 mV. The
 
 The likely cause is steady-state error, a guess that fits both runs. A position-controlled servo pushes harder the further it is from its goal. Under load it comes to rest a little short of the goal, where that push balances the weight, about 17 counts for the elbow. Its reported position is that resting point, not the goal. A hold to the reported position moves the goal down by the gap, so the servo comes to rest that far short of the new goal, and sags by the gap again. Each hold ratchets the elbow down, so pressing hold or stop over and over would walk the arm toward the table.
 
-So `SafeArm` remembers the last goal it sent each servo. A hold re-sends that goal to a servo whose reported position is within 60 counts of it, and sends the reported position only to a servo further away or with no goal yet. With that, a second hold leaves a loaded servo where the first one did. The limit was 40 until the web server run showed a larger gap after lifting. See [What the web server run measured](#what-the-web-server-run-measured).
+So `SafeArm` remembers the last goal it sent each servo. A hold re-sends that goal to a servo whose reported position is within 80 counts of it, and sends the reported position only to a servo further away or with no goal yet. With that, a second hold leaves a loaded servo where the first one did. The limit was 40, then 60, until the web server runs showed larger gaps after lifting and while driving up. See [What the web server run measured](#what-the-web-server-run-measured).
 
 ## What the motion check measured
 
@@ -489,6 +489,8 @@ The library then counted a servo as resting at its goal only within 30 counts fo
 
 So one limit, `SETTLED_COUNTS` of 60 in `odd_nexarm.safety`, now covers all four, with room over the 41-count gap. The safety layer measures each step from the same settled goal. See [Goals, not readings](motion.md#goals-not-readings).
 
+
+A second run on 2026-10-27, with the 60-count rule, lifted the elbow to a goal of 2180. It read 2131, 49 short, more than the 41 seen lower down. Two holds after it kept the goal at 2180 and moved nothing, recording stored 2180, and playing the pose back landed at 2132. Driving the elbow up live at 100 counts/s let it lag its goal by more than 60, so the hold at the end of the drive took its reading. The settled limit is now 80, and the live drive keeps a goal at most 60 ahead of its reading.
 ## How the facts were checked
 
 The script unpacks the bundle with pyinstxtractor-ng and decompiles with decompyle3. decompyle3 could not rebuild some functions. Those include `CommManager.rx_loop`, `CommManager._connect_serial_worker`, the Wi-Fi connect and scan helpers, `ServoTab.flush_pending_servo_cmds`, and `SystemTab.set_buzzer`. Facts about those functions come from their Python 3.8 bytecode listings, which the script writes next to the decompiled code.

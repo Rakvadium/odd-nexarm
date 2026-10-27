@@ -18,3 +18,9 @@
 .arm-log {
   min-block-size: 12rem;
 }
+
+/* Hold-to-move buttons: a long press on a touch screen moves the arm, not the page or a selection. */
+#drive-joints .odd-button {
+  touch-action: none;
+  user-select: none;
+}

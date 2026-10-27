@@ -33,9 +33,9 @@ FIRST_HOLD_SAG = 30
 
 GUARD_REACH: PerServo[int] = (TURN + 10, 33, 33, 33, 33, 33)
 """How far each servo may be sent from its start count. Only the base turns. The others may only take a hold."""
-GUARD_STEP = 125
+GUARD_STEP = 145
 """The most one write may send a servo from the guard's newest reading. A chunk moves a goal 60 counts, and a servo
-may read up to 60 short of the goal it starts from, so 120 plus 5 to spare."""
+may read up to 80 short of the goal it starts from, so 140 plus 5 to spare."""
 GUARD_MAX_SPEED = 200
 GUARD_MAX_ACCELERATION = 50
 

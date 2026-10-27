@@ -1,7 +1,9 @@
 // The drive page. It shows the newest state message from /ws and turns clicks into API calls. The server and
 // its safety layer decide what reaches the arm, so this page only asks. Message shapes are in docs/web.md.
+// Driving live from keys, hold buttons, and a gamepad is in live.js.
 
 import { appendLogLine, createToaster, enhance } from "/odd-design/js/enhance.js";
+import { createLiveDrive } from "/static/live.js";
 
 const SERVOS = ["Base", "Shoulder", "Elbow", "Wrist pitch", "Wrist roll", "Gripper"];
 const POSE_FIELDS = [
@@ -30,6 +32,7 @@ const $ = (id) => document.getElementById(id);
 const toaster = createToaster();
 
 let state = null; // The newest state message, or null while /ws is closed.
+let socket = null; // The open /ws, or null.
 let replaying = false; // True from a /ws connect until its first state, while the server resends its last events.
 let retryMs = RETRY_MIN_MS;
 let stopLatchedUntil = 0;
@@ -80,7 +83,7 @@ function stop() {
   stopLatchedUntil = performance.now() + STOP_LATCH_MS;
   setTimeout(render, STOP_LATCH_MS);
   render();
-  act("Stop", "/api/stop");
+  live.stopped(act("Stop", "/api/stop"));
 }
 
 function badge(id, text, tone) {
@@ -188,8 +191,12 @@ async function loadLibrary() {
   }
 }
 
+function send(message) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+}
+
 function connect() {
-  const socket = new WebSocket(`ws://${location.host}/ws`);
+  socket = new WebSocket(`ws://${location.host}/ws`);
   socket.onopen = () => {
     retryMs = RETRY_MIN_MS;
     replaying = true;
@@ -204,10 +211,12 @@ function connect() {
       render();
       return;
     }
+    if (data.type === "refused") return live.refused(data.message);
     const text = [`${data.kind[0].toUpperCase()}${data.kind.slice(1)} ${data.action}`, data.message].filter(Boolean);
     appendLogLine($("log"), text.join(": "), { tone: EVENT_TONES[data.kind], time: replaying ? undefined : new Date() });
   };
   socket.onclose = () => {
+    socket = null;
     state = null;
     render();
     setTimeout(connect, retryMs);
@@ -290,6 +299,7 @@ async function record(name, overwrite) {
 
 const ranges = (await (await fetch("/api/ranges")).json()).ranges;
 buildJoints(ranges);
+const live = createLiveDrive({ send, stop, toaster });
 enhance();
 wire();
 render();

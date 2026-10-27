@@ -82,13 +82,13 @@ def test_a_lifted_elbow_resting_41_short_of_each_goal_finishes_a_180_count_move_
     assert took < 1.0
 
 
-def test_where_gives_the_reading_of_a_servo_pushed_80_counts_off_its_goal() -> None:
+def test_where_gives_the_reading_of_a_servo_pushed_100_counts_off_its_goal() -> None:
     arm, safe, mover = travelling()
     safe.hold()
     safe.listen(0.1)
-    arm.positions[2] -= 80
+    arm.positions[2] -= 100
     safe.listen(0.1)
-    assert mover.where() == (2029, 2078, 1952, 2113, 2047, 2048)
+    assert mover.where() == (2029, 2078, 1932, 2113, 2047, 2048)
 
 
 def test_a_target_outside_a_safe_range_is_refused_before_anything_is_sent() -> None:
@@ -149,13 +149,13 @@ def test_a_stop_that_lands_while_a_move_is_starting_still_stops_it(monkeypatch: 
 
 def test_a_servo_that_never_gets_close_is_waited_for_then_the_next_step_is_refused() -> None:
     arm, _, mover = travelling()
-    arm.sag[0] = 70
+    arm.sag[0] = 90
     started = time.monotonic()
     with pytest.raises(Refused) as raised:
         mover.move((2179, None, None, None, None, None), 0.6)
     took = time.monotonic() - started
     assert (str(raised.value), arm.received) == (
-        "servo 1 target 2129 is 120 counts from its current 2009, over the step limit of 100",
+        "servo 1 target 2129 is 140 counts from its current 1989, over the step limit of 100",
         [move(1, 2079, speed=250)],
     )
     assert took >= 1.2

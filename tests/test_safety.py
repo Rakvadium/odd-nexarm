@@ -187,13 +187,13 @@ def holds_twice(sag: int, pushed: int = 0) -> tuple[list[int], int]:
     [
         (17, 0, ([2032, 2032], 2015)),
         (41, 0, ([2032, 2032], 1991)),
-        (60, 0, ([2032, 2032], 1972)),
-        (61, 0, ([2032, 1971], 1910)),
-        (0, -80, ([2032, 1952], 1952)),
+        (80, 0, ([2032, 2032], 1952)),
+        (81, 0, ([2032, 1951], 1870)),
+        (0, -100, ([2032, 1932], 1932)),
     ],
-    ids=["sagged 17", "sagged 41 as after lifting", "sagged 60", "sagged 61", "pushed 80 away"],
+    ids=["sagged 17", "sagged 41 as after lifting", "sagged 80", "sagged 81", "pushed 100 away"],
 )
-def test_a_second_hold_resends_the_last_goal_to_a_servo_within_60_counts_of_it(
+def test_a_second_hold_resends_the_last_goal_to_a_servo_within_80_counts_of_it(
     sag: int, pushed: int, elbow: tuple[list[int], int]
 ) -> None:
     assert holds_twice(sag, pushed) == elbow
@@ -217,9 +217,9 @@ def test_hold_resends_the_goal_of_a_move_the_servo_settled_short_of() -> None:
     ("sag", "allowed", "too_far", "reason"),
     [
         (41, 2192, 2193, "servo 3 target 2193 is 101 counts from its current 2092, over the step limit of 100"),
-        (80, 2112, 2113, "servo 3 target 2113 is 101 counts from its current 2012, over the step limit of 100"),
+        (100, 2092, 2093, "servo 3 target 2093 is 101 counts from its current 1992, over the step limit of 100"),
     ],
-    ids=["resting 41 short of its goal", "80 off its goal"],
+    ids=["resting 41 short of its goal", "100 off its goal"],
 )
 def test_a_step_is_measured_from_the_goal_a_servo_rests_near_and_from_its_reading_when_it_is_far_off(
     sag: int, allowed: int, too_far: int, reason: str
