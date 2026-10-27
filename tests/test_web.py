@@ -243,3 +243,9 @@ def test_a_dropped_connection_reads_disconnected_and_refuses_commands(client: Te
     assert (events, state["connected"], state["busy"]) == ([("disconnected", "")], False, None)
     assert (move.status_code, move.json()) == (503, {"detail": "the arm is disconnected"})
     assert client.post("/api/stop").status_code == 200
+
+
+def test_the_page_and_its_scripts_are_checked_for_changes_on_every_load(client: TestClient) -> None:
+    # A browser that cached an old drive.js kept the Home button doing nothing after the server was updated.
+    pages = [client.get(path) for path in ("/", "/static/drive.js")]
+    assert [(page.status_code, page.headers.get("cache-control")) for page in pages] == [(200, "no-cache")] * 2

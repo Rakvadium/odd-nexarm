@@ -7,12 +7,12 @@ codes. The safety layer decides what reaches the arm, so nothing here repeats it
 import asyncio
 import logging
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -117,6 +117,14 @@ def make_app(session: Session, odd_design: Path | None = None) -> FastAPI:
         session.close()
 
     app = FastAPI(title="odd-nexarm", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def revalidate(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        """Tell the browser to check every file with the server before it uses its copy, so the page never runs an
+        old script after an update. Without a header, a browser may reuse a cached script for hours."""
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
     @app.exception_handler(Refused)
     @app.exception_handler(Busy)

@@ -19,8 +19,8 @@ from dataclasses import dataclass, field, replace
 from typing import cast
 
 from odd_nexarm.motion import Library, Mover, Step, Target
-from odd_nexarm.motion.drive import TICK_S, Velocity, drive_step
-from odd_nexarm.motion.plan import here, per_servo
+from odd_nexarm.motion.drive import NO_TRIPS, Velocity, drive_step
+from odd_nexarm.motion.plan import here, per_servo, stops
 from odd_nexarm.protocol import Command, Inbound, PerServo, Pose
 from odd_nexarm.safety import Refused, SafeArm
 from odd_nexarm.transport import Transport
@@ -30,9 +30,7 @@ ANSWER_TIMEOUT_S = 5.0
 EVENT_LIMIT = 100
 DEADMAN_S = 0.3
 """A drive ends and holds when no drive message came for this long, so a page that froze or lost its connection
-cannot leave the arm creeping. The page sends one every 50 ms while a key is down."""
-MAX_TICK_S = 2 * TICK_S
-"""The most time one drive tick creeps for, so a worker that stalled does not make one big step to catch up."""
+cannot leave the arm moving. The page sends one every 50 ms while a key is down."""
 STILL: Velocity = (0, 0, 0, 0, 0, 0)
 
 
@@ -228,32 +226,37 @@ class Session:
             self._swap(busy="drive")
 
     def _drive(self) -> bool:
-        """Creep each servo's goal at the newest velocity until it is all zeros, `DEADMAN_S` passes with no drive
-        message, or a stop. Then hold. True unless a stop ended it. Runs on the worker.
+        """Drive each servo at the newest velocity, as `drive_step` does, until it is all zeros, `DEADMAN_S` passes
+        with no drive message, or a stop. Then hold, stopping each moving servo where it should be by now. True unless
+        a stop ended it. Runs on the worker.
 
-        It creeps from where each servo is, as `Mover.where` gives it, so a sagging elbow does not drop when a drive
+        A servo starts from where it is, as `Mover.where` gives it, so a sagging elbow does not drop when a drive
         starts.
         """
         self._arm.poll()
         seen = self._arm.last_pose
         if seen is None:
             raise Refused("no pose has arrived, so there is nowhere to drive from")
-        goals = per_servo(float(count) for count in here(seen.pose.positions, self._arm.goals))
-        ticked = time.monotonic()
+        trips = NO_TRIPS
         while True:
             with self._lock:
                 velocity, heard_at, stopping = self._velocity, self._heard_at, self._stopping
             now = time.monotonic()
             if stopping or not any(velocity) or now - heard_at > DEADMAN_S:
                 break
-            if now - ticked >= TICK_S and (seen := self._arm.last_pose) is not None:
-                seconds, ticked = min(now - ticked, MAX_TICK_S), now
-                goals, moves = drive_step(goals, seen.pose.positions, velocity, seconds, self._arm.limits)
-                for move in moves:
-                    self._arm.send(move)
+            seen = self._arm.last_pose or seen
+            reading = seen.pose.positions
+            where = here(reading, self._arm.goals)
+            trips, moves = drive_step(trips, where, reading, seen.at, velocity, now, self._arm.limits)
+            for move in moves:
+                self._arm.send(move)
             self._arm.poll()
             time.sleep(IDLE_POLL_S)
-        self._arm.hold()
+        self._arm.poll()
+        seen = self._arm.last_pose or seen
+        self._arm.hold(
+            stops([trip for trip in trips if trip is not None], seen.pose.positions, seen.at, time.monotonic())
+        )
         return not stopping
 
     def _submit(self, action: str, run: Callable[[], object], wait: bool = True) -> object:

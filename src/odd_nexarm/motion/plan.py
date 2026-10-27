@@ -31,6 +31,34 @@ class Step:
             raise ValueError(f"a step needs times of 0 s or more, not {self.duration_s} s and {self.pause_s} s")
 
 
+@dataclass(frozen=True)
+class Trip:
+    """One servo on its way: from `start` toward `move.position` at `move.speed` counts a second, sent at `sent_at`,
+    a `time.monotonic()` time."""
+
+    start: int
+    move: MoveServo
+    sent_at: float
+
+    def stop_at(self, now: float, reading: int, read_at: float) -> int:
+        """Where to stop the servo at `now`, so it slows to a stop instead of turning back.
+
+        That is where it should be by now, ignoring speeding up, but no further than `reading`, read at `read_at`,
+        carried on at the move's speed since. A pose can be 200 ms old, so the reading alone is behind a moving servo,
+        and the carry puts it back. A servo held back by a load stops near where it reads, not where it should be.
+        It never goes back past `start`, so a loaded servo that barely moved keeps its goal and does not sag.
+        """
+        way = 1 if self.move.position >= self.start else -1
+        should = min(self.move.speed * (now - self.sent_at), abs(self.move.position - self.start))
+        carried = way * (reading - self.start) + self.move.speed * max(0.0, now - read_at)
+        return self.start + way * round(max(0.0, min(should, carried)))
+
+
+def stops(trips: Iterable[Trip], reading: PerServo[int], read_at: float, now: float) -> dict[int, int]:
+    """Where to stop each servo on a trip, by servo number, for `SafeArm.hold`. See `Trip.stop_at`."""
+    return {trip.move.servo: trip.stop_at(now, reading[trip.move.servo - 1], read_at) for trip in trips}
+
+
 def per_servo[T](values: Iterable[T]) -> PerServo[T]:
     """`values` as a six-item tuple, servo 1 first. Raises ValueError for any other length."""
     items = list(values)

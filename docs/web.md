@@ -67,7 +67,7 @@ Hold a key and the joint keeps turning until you let go. Hold several keys to mo
 
 + turns a servo's count up. For the base that is the arm's own left, the viewer's right when facing it (checked on the arm on 2026-10-26). Which way + turns the other joints has not been checked on the arm yet. A stick pushed right or up, and RT and RB, are +.
 
-- **Speed.** 100% turns a joint 300 counts a second, about 26°. The setting goes from 10% to 100%. A stick or trigger pushed partway drives that much slower. A stick within 0.15 of center counts as centered.
+- **Speed.** 100% turns a joint 1000 counts a second, about 88°. The setting goes from 10% to 100%. A stick or trigger pushed partway drives that much slower. A stick within 0.15 of center counts as centered.
 - **Hold buttons.** Each joint has a − and a + button. Pressing one drives, and lifting the pointer, or sliding it off the button, lets go.
 - **Gamepad.** The page reads the first gamepad with the standard mapping, and the badge shows its name. B stops the arm. Unplugging the gamepad lets go of everything it held.
 - **Letting go.** The arm holds where it was going. Switching to another window or tab also lets go of everything at once.
@@ -76,11 +76,11 @@ Hold a key and the joint keeps turning until you let go. Hold several keys to mo
 
 While any key, button, or stick is held, the page sends a drive message on `/ws` every 50 ms, and one with every velocity 0 when everything is let go. The first message starts a drive job, and the state reads `"busy": "drive"`. A drive while another job runs is refused as busy. Let go and try again once it ends.
 
-The server keeps each moving servo's goal and moves it on by velocity times the time passed, every 50 ms. It sends a move only to a servo whose goal reached a new whole count, at a speed 20% above the velocity so the servo keeps up. A step is at most 15 counts at full speed. The goal stops 20 counts inside the servo's safe range. A servo reading more than 60 counts behind its goal, such as one held back by a load, stops moving that way until it catches up, so its goal never runs ahead and jumps when the load lifts. 60 is `SETTLED_COUNTS`, 80, less one tick at full speed and 5 counts to spare, so the hold at the end of a drive re-sends the goal instead of dropping the servo to its reading. A drive starts from where each servo is, its last goal if it reads within 80 counts of it, as a move does. So a sagging elbow does not drop when a drive starts, and a servo pushed far from its goal does not swing back to it.
+The server gives each pushed servo one move, to a goal half a second ahead of where it should be, at the pushed speed. The servo speeds up once and cruises. Before it gets within a quarter second of that goal, or when the push changes speed by more than 10% or turns around, it gets a new goal from where it should be by then. So a 1 s push sends about five moves, and nothing waits on a pose, which comes only every 200 ms. A servo let go gets a move to stop where it should be by now, no further than its newest reading carried on at its speed since, as a stopped move does. See [Stop](motion.md#stop). The goal stops 20 counts inside the servo's safe range. A drive starts from where each servo is, its last goal if it reads within 80 counts of it, as a move does. So a sagging elbow does not drop when a drive starts, and a servo pushed far from its goal does not swing back to it.
 
 The drive ends and holds when all velocities are 0, when no drive message has come for 300 ms, or at a stop. The 300 ms wait is a deadman: a page that freezes or loses its connection cannot leave the arm moving.
 
-The constants are in `odd_nexarm.motion.drive` and `odd_nexarm.web.session`. On the fake arm, full speed covers 589 of 600 counts in 2 s with a pose every 200 ms, as the real arm sends them. On the real arm on 2026-10-27, driving the base at 150 counts/s for 1 s moved it 150 counts, and the deadman ended a drive 0.41 s after the messages stopped. The first run lifted the elbow only 13 counts in 1 s at 100 counts/s: it lagged its goal past the old 60-count limit, and the hold dropped it to its reading. That is why the limits are now 80 and 60.
+If the page or the server dies mid-drive, no servo goes more than half a second past where it was told to be. The constants are in `odd_nexarm.motion.drive`. An earlier drive stepped each goal on every 50 ms, at most 300 counts a second, and paused a servo reading 60 counts behind its goal. With poses 200 ms old, that pause tripped while driving and the arm moved in bursts, so it was replaced on 2026-10-27.
 
 ## How it runs
 
@@ -159,7 +159,7 @@ The page sends this while a key, button, or stick is held, every 50 ms:
 {"type": "drive", "velocity": [150, 0, 0, 0, 0, -75]}
 ```
 
-`velocity` is six numbers, servo 1 first, in counts per second, each from -300 to 300. Positive turns the count up, and 0 holds that servo still. All zeros lets go.
+`velocity` is six numbers, servo 1 first, in counts per second, each from -1000 to 1000. Positive turns the count up, and 0 holds that servo still. All zeros lets go.
 
 A drive message that goes in gets no answer. One that does not gets an answer for that page alone:
 

@@ -2,7 +2,7 @@
 // on, the page sends a drive message on /ws every 50 ms with each joint's velocity, and one all-zero message when
 // everything is let go. The server holds the arm if the messages stop for 300 ms. Shapes are in docs/web.md.
 
-const MAX_VELOCITY = 300; // Counts per second at 100%. The server's MAX_VELOCITY, in odd_nexarm/motion/drive.py.
+const MAX_VELOCITY = 1000; // Counts per second at 100%. The server's MAX_VELOCITY, in odd_nexarm/motion/drive.py.
 const SEND_MS = 50;
 const DEADZONE = 0.15;
 const STOP_BUTTON = 1; // B on a standard gamepad.

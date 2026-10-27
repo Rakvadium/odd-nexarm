@@ -36,7 +36,7 @@ A servo rests at its last goal when it reads within 80 counts of it, `SETTLED_CO
 
 One `Mover` runs one move at a time. Starting a second move while one runs raises `RuntimeError`. Only the thread running the move touches `SafeArm`.
 
-A servo that was moving stops where it should be by now: its start plus its speed times the time since its command went out, but no further than its target. That ignores speeding up, so it is a little ahead of the servo, and the servo slows to a stop there instead of turning back. A hold to the newest pose would turn it back, because that pose can be 200 ms old, nearly 300 counts behind a servo moving at 1440 counts a second. Every other servo gets the usual hold, which re-sends its goal when it reads within 80 counts of it.
+A servo that was moving stops where it should be by now: its start plus its speed times the time since its command went out, but no further than its target. That ignores speeding up, so it is a little ahead of the servo, and the servo slows to a stop there instead of turning back. It goes no further than the newest reading carried on at the servo's speed since that pose came, so a servo held back by a load stops near where it is, and never back past where it started, so a loaded servo that barely moved does not sag. A hold to the newest pose would turn it back, because that pose can be 200 ms old, nearly 300 counts behind a servo moving at 1440 counts a second. Every other servo gets the usual hold, which re-sends its goal when it reads within 80 counts of it.
 
 ## Poses and sequences
 

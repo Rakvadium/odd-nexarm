@@ -7,31 +7,15 @@ raises a flag, and the moving thread sees it within one poll, holds the arm, and
 
 import threading
 import time
-from dataclasses import dataclass
 
 from odd_nexarm.protocol import MoveServo, PerServo
 from odd_nexarm.safety import SETTLED_COUNTS, Refused, SafeArm
 
-from .plan import Step, Target, here, out_of_range, plan
+from .plan import Step, Target, Trip, here, out_of_range, plan, stops
 
 POLL_S = 0.02
 SETTLE_TIMEOUT_S = 1.0
 """How long past a move's time to wait for its servos to get there before going on anyway."""
-
-
-@dataclass(frozen=True)
-class _Trip:
-    """One servo's move: from `start` toward `move.position` at `move.speed` counts a second, sent at `sent_at`."""
-
-    start: int
-    move: MoveServo
-    sent_at: float
-
-    def by(self, now: float) -> int:
-        """Where the servo should be at `now`, ignoring speeding up, so a little ahead of where it is."""
-        distance = self.move.position - self.start
-        travelled = min(self.move.speed * (now - self.sent_at), abs(distance))
-        return self.start + round(travelled if distance > 0 else -travelled)
 
 
 class Mover:
@@ -43,7 +27,7 @@ class Mover:
         self._moving = threading.Lock()
         self._starting = threading.Lock()
         """Makes taking `_moving` and clearing `_stop` one step, so a `stop` can't land between them and be wiped."""
-        self._trips: list[_Trip] = []
+        self._trips: list[Trip] = []
         """The moves of the step running now, so a stop can tell where each servo has got to."""
 
     def where(self) -> PerServo[int]:
@@ -74,8 +58,7 @@ class Mover:
         try:
             for step in steps:
                 if not self._go(step.target, step.duration_s) or not self._wait(step.pause_s):
-                    now = time.monotonic()
-                    self._arm.hold({trip.move.servo: trip.by(now) for trip in self._trips})
+                    self._hold()
                     return False
             return True
         finally:
@@ -86,6 +69,13 @@ class Mover:
         """Make the running move hold the arm where it is and return False. Does nothing when no move runs."""
         with self._starting:
             self._stop.set()
+
+    def _hold(self) -> None:
+        """Hold the arm, and stop each servo still on its way where `Trip.stop_at` says."""
+        self._arm.poll()
+        seen = self._arm.last_pose
+        at = stops(self._trips, seen.pose.positions, seen.at, time.monotonic()) if seen is not None else {}
+        self._arm.hold(at)
 
     def _go(self, target: Target, duration_s: float) -> bool:
         reason = out_of_range(target, self._arm.limits)
@@ -98,7 +88,7 @@ class Mover:
             return False
         for move in moves:
             self._arm.send(move)
-            self._trips.append(_Trip(start[move.servo - 1], move, time.monotonic()))
+            self._trips.append(Trip(start[move.servo - 1], move, time.monotonic()))
         if not self._wait(duration_s, moves):
             return False
         self._trips = []
