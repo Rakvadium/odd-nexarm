@@ -210,3 +210,13 @@ def test_hold_resends_the_goal_of_a_move_the_servo_settled_short_of() -> None:
         [move(1, 2029), move(2, 2078), move(3, 2032), move(4, 2113), move(5, 2067), move(6, 2048)],
         [*MEASURED[:4], 2057, 2048],
     )
+
+
+def test_goals_shows_the_last_position_sent_to_each_servo_and_cannot_be_changed() -> None:
+    safe = SafeArm(streaming_arm())
+    safe.send(move(5, 2067))
+    safe.send(move(5, 2087))
+    safe.send(move(1, 2000))
+    with pytest.raises(TypeError):
+        safe.goals[5] = 0  # pyright: ignore[reportIndexIssue]
+    assert safe.goals == {5: 2087, 1: 2000}
