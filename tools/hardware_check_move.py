@@ -19,6 +19,7 @@ from odd_nexarm.protocol import (
     MoveServo,
     PerServo,
     Pose,
+    ReplyReader,
     Safety,
     SetTorque,
     decode_command,
@@ -36,6 +37,7 @@ SPEED = 100
 ACCELERATION = 20
 
 GUARD_REACH = 25
+GUARD_STEP = NUDGE + TOLERANCE
 GUARD_MAX_SPEED = 200
 GUARD_MAX_ACCELERATION = 50
 
@@ -63,13 +65,18 @@ class MoveGuard(Transport):
     """Passes a write on only if it is one whole frame this check may send. It does not trust `SafeArm`.
 
     That is a read command from the read check's list, or a `MoveServo` to within `GUARD_REACH` counts of that
-    servo's count in `start`, at speed at most `GUARD_MAX_SPEED` and acceleration at most `GUARD_MAX_ACCELERATION`.
-    Until `start` is set, no move passes.
+    servo's count in `start` and within `GUARD_STEP` counts of its count in `newest`, at speed at most
+    `GUARD_MAX_SPEED` and acceleration at most `GUARD_MAX_ACCELERATION`. Until `start` is set and a pose has
+    arrived, no move passes.
+
+    `newest` is the counts in the newest pose this guard has read itself, so it trusts nothing above it for them.
     """
 
     def __init__(self, inner: Transport) -> None:
         self._inner = inner
+        self._reader = ReplyReader()
         self.start: PerServo[int] | None = None
+        self.newest: PerServo[int] | None = None
 
     def write(self, data: bytes) -> None:
         command = decode_command(data)
@@ -78,7 +85,11 @@ class MoveGuard(Transport):
         self._inner.write(data)
 
     def read(self) -> bytes:
-        return self._inner.read()
+        data = self._inner.read()
+        for item in self._reader.feed(data):
+            if isinstance(item, Pose):
+                self.newest = item.positions
+        return data
 
     def close(self) -> None:
         self._inner.close()
@@ -87,7 +98,9 @@ class MoveGuard(Transport):
         if isinstance(command, MoveServo):
             return (
                 self.start is not None
+                and self.newest is not None
                 and abs(command.position - self.start[command.servo - 1]) <= GUARD_REACH
+                and abs(command.position - self.newest[command.servo - 1]) <= GUARD_STEP
                 and command.speed <= GUARD_MAX_SPEED
                 and command.acceleration <= GUARD_MAX_ACCELERATION
             )

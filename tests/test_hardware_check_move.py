@@ -187,29 +187,49 @@ def test_an_arm_that_sends_no_pose_gets_nothing(tmp_path: Path, capsys: pytest.C
     assert arm.received == []
 
 
-@pytest.mark.parametrize(
-    ("command", "allowed"),
-    [
-        (ReadBattery(), True),
-        (move(5, 2072, speed=200, acceleration=50), True),
-        (move(5, 2022), True),
-        (move(5, 2073), False),
-        (move(5, 2021), False),
-        (move(1, 2029, speed=201), False),
-        (move(1, 2029, acceleration=51), False),
-        (FactoryReset(), False),
-        (SetTorque(on=True), False),
-    ],
-)
-def test_the_guard_passes_reads_and_small_slow_moves_near_the_start(command: Command, allowed: bool) -> None:
-    arm = FakeArm(pose_interval_s=None)
+def guarded(servo_5_reads: int) -> tuple[FakeArm, MoveGuard]:
+    """A guard whose start is `MEASURED`, after it has read one pose in which servo 5 reads `servo_5_reads`."""
+    arm = streaming(FakeArm(pose_interval_s=60))
+    arm.positions[4] = servo_5_reads
     guard = MoveGuard(arm)
     guard.start = (2029, 2078, 2032, 2113, 2047, 2048)
+    guard.read()
+    return arm, guard
+
+
+@pytest.mark.parametrize(
+    ("servo_5_reads", "command", "allowed"),
+    [
+        (2047, ReadBattery(), True),
+        (2047, move(5, 2070, speed=200, acceleration=50), True),
+        (2047, move(5, 2024), True),
+        (2047, move(5, 2071), False),
+        (2047, move(5, 2023), False),
+        (2067, move(5, 2072), True),
+        (2067, move(5, 2073), False),
+        (2047, move(1, 2029, speed=201), False),
+        (2047, move(1, 2029, acceleration=51), False),
+        (2047, FactoryReset(), False),
+        (2047, SetTorque(on=True), False),
+    ],
+)
+def test_the_guard_passes_reads_and_small_slow_moves_near_the_start(
+    servo_5_reads: int, command: Command, allowed: bool
+) -> None:
+    arm, guard = guarded(servo_5_reads)
     try:
         guard.write(encode(command))
     except PermissionError as error:
         assert str(error) == f"refusing to send {command}, which this check never sends"
     assert arm.received == ([command] if allowed else [])
+
+
+def test_the_guard_refuses_a_move_near_the_start_that_is_more_than_23_counts_from_the_newest_pose() -> None:
+    arm, guard = guarded(2045)
+    with pytest.raises(PermissionError):
+        guard.write(encode(move(5, 2069)))
+    guard.write(encode(move(5, 2068)))
+    assert arm.received == [move(5, 2068)]
 
 
 def test_the_guard_passes_no_move_before_the_start_is_known() -> None:
