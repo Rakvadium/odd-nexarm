@@ -4,6 +4,7 @@ is opened."""
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -14,7 +15,7 @@ from odd_nexarm.fake_arm import FakeArm
 from odd_nexarm.motion import Library
 from odd_nexarm.protocol import MoveServo
 from odd_nexarm.web.app import make_app
-from odd_nexarm.web.session import Session
+from odd_nexarm.web.session import Busy, Session
 
 REST = [2029, 2078, 2032, 2113, 2048, 2048]
 
@@ -136,6 +137,42 @@ def test_stop_from_a_request_holds_the_base_partway_through_a_move(client: TestC
 def test_stop_with_nothing_moving_holds_the_arm(client: TestClient, arm: FakeArm) -> None:
     assert client.post("/api/stop").status_code == 200
     assert settled(client, lambda state: state["goals"] != [None] * 6)["goals"] == REST
+
+
+def test_a_move_that_lands_just_after_an_idle_stop_is_busy_and_the_hold_still_runs(
+    arm: FakeArm, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = Session(arm, Library(tmp_path))
+    with TestClient(make_app(session)) as client:
+        settled(client, lambda state: state["counts"] is not None)
+        late: list[str] = []
+
+        def another_request_lands() -> None:
+            try:
+                session.move((2179, None, None, None, None, None), 0.6)
+                late.append("not busy")
+            except Busy as error:
+                late.append(str(error))
+
+        mover = getattr(session, "_mover")
+        safe_arm = getattr(session, "_arm")
+        hold = safe_arm.hold
+
+        def slow_hold() -> None:
+            time.sleep(0.3)
+            hold()
+
+        def stop_after_another_request() -> None:
+            # Mover.stop runs after stop() lets go of its lock, so this is where a second request could slip in.
+            if not late:
+                another_request_lands()
+            mover.stop()
+
+        monkeypatch.setattr(safe_arm, "hold", slow_hold)
+        monkeypatch.setattr(session, "_mover", SimpleNamespace(stop=stop_after_another_request, move=mover.move))
+        client.post("/api/stop")
+        state = settled(client, lambda state: state["goals"] != [None] * 6 and idle(state))
+    assert (late, state["goals"], base_moves(arm)) == (["busy with hold"], REST, [2029])
 
 
 def test_a_refused_move_is_409_with_the_reason_and_sends_nothing(client: TestClient, arm: FakeArm) -> None:
