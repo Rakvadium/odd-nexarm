@@ -6,7 +6,7 @@ Read docs/hardware-checks.md first, then run it at the arm:
 """
 
 import argparse
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime
 from pathlib import Path
 
@@ -67,14 +67,22 @@ class ReadOnlyTransport(Transport):
         self._inner.close()
 
 
-def ask[R: Reply](client: ArmClient, query: Query[R]) -> R | None:
-    """Ask, print the result, and return the reply, or None after a timeout."""
+def ask[R: Reply](client: ArmClient, query: Query[R], seen: list[Inbound]) -> R | None:
+    """Ask, print the result, and return the reply, or None after a timeout.
+
+    Adds everything that arrived during the ask to `seen`: first the unmatched items, then the reply.
+    """
+    already = len(client.unmatched)
     try:
         reply = client.ask(query, timeout_s=ASK_TIMEOUT_S)
     except TimeoutError:
         print(f"  {query}: no reply within {ASK_TIMEOUT_S} s")
-        return None
-    print(f"  {query}: {reply}")
+        reply = None
+    else:
+        print(f"  {query}: {reply}")
+    seen.extend(list(client.unmatched)[already:])
+    if reply is not None:
+        seen.append(reply)
     return reply
 
 
@@ -83,8 +91,8 @@ def show(items: list[Inbound]) -> None:
         print(f"  text: {item.text}" if isinstance(item, TextLine) else f"  {item}")
 
 
-def verdict(yes: bool, no: bool) -> str:
-    return "yes" if yes else "no" if no else "unclear"
+def verdict(yes: bool, no: bool, unclear_because: str) -> str:
+    return "yes" if yes else "no" if no else f"unclear ({unclear_because})"
 
 
 def run_check(transport: Transport, log_path: Path, listen_s: float) -> None:
@@ -92,18 +100,24 @@ def run_check(transport: Transport, log_path: Path, listen_s: float) -> None:
     caller's job."""
     recording = RecordingTransport(transport)
     client = ArmClient(ReadOnlyTransport(recording))
+    # No length limit, so the summary judges every item. The check is short, so it cannot grow without end.
+    client.unmatched = deque()
+    seen: list[Inbound] = []
     try:
         print(f"Listening for {listen_s} s before sending anything.")
         before = client.listen(listen_s)
+        seen += before
         show(before)
         print(f"  {sum(isinstance(item, TextLine) for item in before)} text lines, {len(before)} items in all.")
 
         print("\nAsking, one at a time.")
-        firmware = ask(client, ReadFirmwareVersion())
-        battery = ask(client, ReadBattery())
-        joints = ask(client, ReadJointPositions())
-        pose = ask(client, ReadPose())
-        servo = ask(client, ReadServoPosition(servo=1))
+        firmware = ask(client, ReadFirmwareVersion(), seen)
+        battery = ask(client, ReadBattery(), seen)
+        joints = ask(client, ReadJointPositions(), seen)
+        read_pose_sent_at = len(seen)
+        pose = ask(client, ReadPose(), seen)
+        servo_1 = ReadServoPosition(servo=1)
+        ask(client, servo_1, seen)
         unmatched = list(client.unmatched)
         print(f"Unmatched while asking: {len(unmatched)}")
         for name, count in Counter(type(item).__name__ for item in unmatched).items():
@@ -112,6 +126,7 @@ def run_check(transport: Transport, log_path: Path, listen_s: float) -> None:
 
         print(f"\nListening for {listen_s} s more, sending nothing.")
         after = client.listen(listen_s)
+        seen += after
         show(after)
         print(f"  {len(after)} items arrived unrequested.")
 
@@ -119,26 +134,43 @@ def run_check(transport: Transport, log_path: Path, listen_s: float) -> None:
         print("Joint counts:", " ".join(map(str, joints.positions)) if joints is not None else "no reply")
 
         arm_answered = any(reply is not None for reply in (firmware, battery, joints, pose))
-        mismatched = any(isinstance(item, ChecksumMismatch) for item in unmatched)
+        poses_before_read_pose = sum(isinstance(item, Pose) for item in seen[:read_pose_sent_at])
+        poses_since_read_pose = sum(isinstance(item, Pose) for item in seen[read_pose_sent_at:])
+        mismatched = any(isinstance(item, ChecksumMismatch) for item in seen)
         print("\nSummary")
         print(
             "  1. Did opening the port reset the board?",
-            verdict(yes=any(isinstance(item, TextLine) for item in before), no=not before),
+            verdict(
+                yes=any(isinstance(item, TextLine) for item in before),
+                no=not before,
+                unclear_because="items arrived before anything was sent, but none was text",
+            ),
         )
         print(
             "  3. Does the arm send pose frames on its own?",
             verdict(
-                yes=any(isinstance(item, Pose) for item in after),
-                no=all(isinstance(item, TextLine) for item in after),
+                yes=poses_before_read_pose > 0 or poses_since_read_pose > 1,
+                no=poses_since_read_pose == 0 or pose is not None,
+                unclear_because="the only pose came after ReadPose timed out, so it may be a late reply",
             ),
         )
         print(
             "  4. Does the arm pass servo frames to the servo and the reply back?",
-            verdict(yes=servo is not None, no=arm_answered),
+            verdict(
+                yes=any(servo_1.answered_by(item) is not None for item in seen),
+                no=arm_answered,
+                unclear_because="no arm command was answered either, so nothing may have got through",
+            ),
         )
         print(
             "  5. Do the arm's replies carry a correct checksum?",
-            verdict(yes=arm_answered and not mismatched, no=mismatched and not arm_answered),
+            verdict(
+                yes=arm_answered and not mismatched,
+                no=mismatched and not arm_answered,
+                unclear_because="some frames had a bad checksum and others a good one"
+                if mismatched
+                else "no reply arrived to check",
+            ),
         )
     finally:
         log_path.parent.mkdir(parents=True, exist_ok=True)
