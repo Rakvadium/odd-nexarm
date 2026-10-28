@@ -24,7 +24,7 @@ from odd_nexarm.protocol import (
     SetTorque,
     decode_command,
 )
-from odd_nexarm.safety import HOLD_ACCELERATION, HOLD_SPEED, Refused, SafeArm
+from odd_nexarm.safety import DEFAULT_LIMITS, HOLD_ACCELERATION, HOLD_SPEED, Refused, SafeArm
 from odd_nexarm.transport import RecordingTransport, SerialTransport, Transport
 
 LISTEN_S = 1.0
@@ -39,6 +39,8 @@ SPEED = 100
 ACCELERATION = 20
 
 GUARD_REACH = 25
+PAST_RANGE = DEFAULT_LIMITS.ranges[WRIST_ROLL - 1][1] + 1
+"""One count past the top of the wrist roll's safe range, so the safety layer must refuse a move there."""
 GUARD_STEP = max(NUDGE, FIRST_HOLD_SAG) + TOLERANCE
 """The second hold may send a servo back up by its first-hold sag, and the nudge moves servo 5 by `NUDGE`."""
 GUARD_MAX_SPEED = 200
@@ -185,7 +187,7 @@ def stage_1(
 
     print("Trying three commands the safety layer must refuse.")
     before = written(recording)
-    too_far = MoveServo(servo=WRIST_ROLL, acceleration=ACCELERATION, position=held[WRIST_ROLL - 1] + 500, speed=SPEED)
+    too_far = MoveServo(servo=WRIST_ROLL, acceleration=ACCELERATION, position=PAST_RANGE, speed=SPEED)
     for command in (too_far, FactoryReset(), SetTorque(on=False)):
         try:
             arm.send(command)

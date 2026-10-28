@@ -1,6 +1,5 @@
 """Driving the arm live over `/ws`, against a `FakeArm` whose servos travel at their speed. No real port is opened."""
 
-import itertools
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -54,7 +53,7 @@ def first_reply(socket: WebSocketTestSession) -> dict[str, object]:
             return message
 
 
-def test_driving_turns_the_base_at_about_the_commanded_rate_and_release_holds_it(
+def test_driving_turns_the_base_at_about_the_commanded_rate_and_it_stops_where_let_go(
     client: TestClient, arm: FakeArm
 ) -> None:
     with client.websocket_connect("/ws") as socket:
@@ -71,7 +70,10 @@ def test_driving_turns_the_base_at_about_the_commanded_rate_and_release_holds_it
         counts[0],
     )
     assert 160 <= turned <= 210, f"turned {turned} counts in 1 s at 200 counts/s"
-    assert max(after - before for before, after in itertools.pairwise(moves)) <= 20
+    # The base follows its commanded position, sent at most every 50 ms, and its goal only ever moves its way, so it
+    # never turns back.
+    assert moves == sorted(moves)
+    assert len(moves) <= 22, f"sent {len(moves)} moves in 1 s"
 
 
 def test_a_drive_creeps_from_the_last_goal_so_a_sagging_elbow_does_not_drop(client: TestClient, arm: FakeArm) -> None:
@@ -88,7 +90,7 @@ def test_a_drive_creeps_from_the_last_goal_so_a_sagging_elbow_does_not_drop(clie
     elbow = [(cast(list[int], state["goals"])[2] - cast(list[int], state["counts"])[2]) for state in (first, second)]
     climbed = cast(list[int], second["goals"])[2] - cast(list[int], first["goals"])[2]
     assert elbow == [17, 17]
-    assert 25 <= climbed <= 45, f"the second drive moved the elbow's goal {climbed} counts at 100 counts/s for 0.4 s"
+    assert 15 <= climbed <= 45, f"the second drive moved the elbow's goal {climbed} counts at 100 counts/s for 0.4 s"
 
 
 def test_with_no_drive_message_for_300_ms_the_drive_ends_and_holds(client: TestClient, arm: FakeArm) -> None:
@@ -146,6 +148,7 @@ def test_a_drive_while_a_move_runs_is_refused_as_busy(client: TestClient) -> Non
 
 def test_a_drive_stops_short_of_the_safe_range_edge(client: TestClient, arm: FakeArm) -> None:
     arm.positions[0] = 3700
+    settled(client, lambda state: base_of(state, "counts") == 3700)
     with client.websocket_connect("/ws") as socket:
         drive(socket, [300, 0, 0, 0, 0, 0], 0.6)
         socket.send_json({"type": "drive", "velocity": STILL})
@@ -153,23 +156,43 @@ def test_a_drive_stops_short_of_the_safe_range_edge(client: TestClient, arm: Fak
     assert (max(base_moves(arm)), base_of(at_rest(client), "counts")) == (3735, 3735)
 
 
-def test_a_servo_held_back_by_its_load_stops_creeping_ahead(client: TestClient, arm: FakeArm) -> None:
+def test_a_drive_starts_from_where_a_servo_reads_when_it_is_far_from_its_last_goal(
+    client: TestClient, arm: FakeArm
+) -> None:
+    client.post("/api/move", json={"targets": [2179, None, None, None, None, None], "duration_s": 0.3})
+    at_rest(client)
+    arm.positions[0] = 2600
+    settled(client, lambda state: base_of(state, "counts") == 2600)
+    sent = len(base_moves(arm))
+    with client.websocket_connect("/ws") as socket:
+        drive(socket, [300, 0, 0, 0, 0, 0], 0.2)
+        socket.send_json({"type": "drive", "velocity": STILL})
+        events_until(socket, "finished")
+    # Creeping from the old goal, 2179, would swing the base back over 400 counts.
+    assert min(base_moves(arm)[sent:]) >= 2600
+
+
+def test_a_servo_held_back_by_its_load_keeps_its_goal_on_a_leash_and_rests_its_sag_short_of_it(
+    client: TestClient, arm: FakeArm
+) -> None:
     arm.sag[0] = 80
     with client.websocket_connect("/ws") as socket:
         drive(socket, [300, 0, 0, 0, 0, 0], 1.0)
         socket.send_json({"type": "drive", "velocity": STILL})
         events_until(socket, "finished")
-    goal = max(base_moves(arm))
-    # The base reads 80 short of every goal, so it never reads above where it started. Without the lag guard, 1 s at
-    # 300 counts/s would run the goal about 200 counts ahead of it.
-    assert REST[0] < goal <= REST[0] + 60 + 30, f"the goal ran {goal - REST[0]} counts ahead"
+    state = at_rest(client)
+    counts, goal = base_of(state, "counts"), base_of(state, "goals")
+    # The base reads 80 short of every goal. The leash keeps its goal within 80 counts plus 0.2 s at 300, and the
+    # pose's age, of its reading.
+    assert max(base_moves(arm)) - counts <= 80 + 60 + 30, f"a goal ran {max(base_moves(arm)) - counts} counts ahead"
+    assert goal - counts == 80
 
 
 def test_a_drive_faster_than_the_limit_is_refused_and_sends_nothing(client: TestClient, arm: FakeArm) -> None:
     with client.websocket_connect("/ws") as socket:
-        socket.send_json({"type": "drive", "velocity": [301, 0, 0, 0, 0, 0]})
+        socket.send_json({"type": "drive", "velocity": [1001, 0, 0, 0, 0, 0]})
         reply = first_reply(socket)
     assert (reply, [command for command in arm.received if isinstance(command, MoveServo)]) == (
-        {"type": "refused", "action": "drive", "message": "Input should be less than or equal to 300"},
+        {"type": "refused", "action": "drive", "message": "Input should be less than or equal to 1000"},
         [],
     )

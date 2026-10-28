@@ -11,11 +11,13 @@ mover = Mover(SafeArm(transport))
 mover.move((2179, None, None, None, None, None), 2.0)
 ```
 
-The safety layer refuses any move more than 100 counts from where a servo rests. See [Goals, not readings](#goals-not-readings). So the motion layer cuts a longer move into chunks of at most 60 counts per servo. Every moving servo gets a move in every chunk, so they all end each chunk together.
+Each moving servo gets one command, straight to its target, as Hiwonder's app does. The servo speeds up, travels, and slows down by itself, so the move is one smooth motion.
 
-Each servo's speed is its distance over the move's time, at least 10 and at most the safety limit of 400. Hiwonder's app works out speeds the same way, in `ServoTab._calc_time_based_speed`. See [How command 5 gets its speeds](protocol.md#how-command-5-gets-its-speeds). The app adds 20% so a servo arrives early. The motion layer leaves that out, so a servo is still moving when its next chunk goes out.
+Each servo's speed is its distance over the move's time, plus 20%, at least 10 and at most the safety limit of 1500. Hiwonder's app works out speeds the same way, in `ServoTab._calc_time_based_speed`, and adds the same 20% so a servo still arrives on time after speeding up and slowing down. See [How command 5 gets its speeds](protocol.md#how-command-5-gets-its-speeds). Each servo's speed fits its own distance, so they all end together. Every move goes out at acceleration 50, the safety limit. The app sends 100.
 
-Before each chunk after the first, it waits for the chunk's time to pass and for every moving servo to read within 80 counts of its goal. The safety layer measures the next chunk from that goal, so each chunk is a step of at most 60, under the limit of 100. A servo resting short of its goal may still travel up to 60 plus 80, 140 counts, from what it reads in one chunk. In general one command may move a servo up to the step limit plus 80 from its reading. If a servo is still more than 80 counts away 1 second after the chunk's time, the next chunk goes out anyway. The safety layer then measures it from the reading and refuses it if the step is over 100. A refusal ends the move and reaches the caller as `Refused`.
+Then it waits for the move's time to pass and for every moving servo to read within 80 counts of its target, or 1 second past the move's time, whichever comes first.
+
+Until 2026-10-27 the safety layer refused any step over 100 counts, so the motion layer sent a long move as 60-count chunks and waited for each to land. Each chunk sped up and stopped, and the arm only reports where it is every 200 ms, so a long move went move, stop, move, stop. The step limit is gone, and the speed limit and the safe ranges keep moves gentle.
 
 A target outside a servo's safe range is refused before anything is sent.
 
@@ -26,7 +28,7 @@ A loaded joint rests short of its goal, and that gap holds its weight. The real 
 - A target is a count we sent. `SafeArm.goals` keeps the last one sent to each servo.
 - A reading is a count the arm reports in its pose.
 
-A servo rests at its last goal when it reads within 80 counts of it, `SETTLED_COUNTS` in `odd_nexarm.safety`. Otherwise it is wherever it reads. `settled_goal` there is the one rule, and four things use it. A move starts from it, `Mover.where()` returns it, a hold re-sends it, and the safety layer measures each step from it. So record a pose with `Mover.where()`. A pose recorded from readings would play back with the elbow up to 49 counts lower, and lower again each time.
+A servo rests at its last goal when it reads within 80 counts of it, `SETTLED_COUNTS` in `odd_nexarm.safety`. Otherwise it is wherever it reads. `settled_goal` there is the one rule, and four things use it. A move starts from it, `Mover.where()` returns it, a hold re-sends it, and a live drive starts from it. So record a pose with `Mover.where()`. A pose recorded from readings would play back with the elbow up to 49 counts lower, and lower again each time.
 
 ## Stop
 
@@ -34,7 +36,9 @@ A servo rests at its last goal when it reads within 80 counts of it, `SETTLED_CO
 
 One `Mover` runs one move at a time. Starting a second move while one runs raises `RuntimeError`. Only the thread running the move touches `SafeArm`.
 
-The hold re-sends a servo's goal when it reads within 80 counts of it, so a servo near the end of its chunk finishes that chunk. A stop can land up to about 80 counts past where the servo was.
+A servo that was moving stops where it should be by now: its start plus its speed times the time since its command went out, but no further than its target. That ignores speeding up, so it is a little ahead of the servo. It goes no further than the newest reading carried on at the servo's speed since that pose came, plus 0.3 s at that speed to slow down in, `BRAKE_S` in `odd_nexarm.motion.plan`, so a servo held back by a load stops near where it is, and never back past where it started, so a loaded servo that barely moved does not sag. A hold to the newest pose would turn it back, because that pose can be 200 ms old, nearly 300 counts behind a servo moving at 1440 counts a second. Its stop keeps the speed and acceleration of its move, so it brakes as hard as it was told to. The hold's speed 100 and acceleration 20 would carry it past its stop, and it would turn back. Every other servo gets the usual hold, which re-sends its goal when it reads within 80 counts of it.
+
+A live drive does not stop this way. See [Drive live](web.md#drive-live).
 
 ## Poses and sequences
 

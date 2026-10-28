@@ -6,7 +6,7 @@ classes in docs/protocol.md.
 """
 
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -47,13 +47,12 @@ class Limits:
         (1024, 2731),
     )
     """Lowest and highest count for servos 1 to 6, the app's slider safe ranges from docs/protocol.md."""
-    max_step_counts: int = 100
-    """How far one move may take a servo's goal from where the servo rests, as `settled_goal` gives it. A servo
-    resting short of its goal may travel up to this plus `SETTLED_COUNTS` from what it reads."""
-    max_speed: int = 400
+    max_speed: int = 1500
+    """How fast a servo may be sent, in counts per second, about 130 degrees a second. Hiwonder's app sends 2000 by
+    default. A move may go anywhere in a servo's safe range in one command, so this is what keeps it gentle."""
     max_acceleration: int = 50
     max_pose_age_s: float = 0.5
-    """A move needs a pose at most this old, because its step is measured from it. The arm sends one every 200 ms."""
+    """A move needs a pose at most this old, so the arm is known to be there and talking. It sends one every 200 ms."""
 
 
 DEFAULT_LIMITS = Limits()
@@ -75,13 +74,10 @@ def settled_goal(goal: int | None, reading: int) -> int:
     return reading
 
 
-def refusal(
-    command: Command, limits: Limits, pose: SeenPose | None, goals: Mapping[int, int], now: float
-) -> str | None:
+def refusal(command: Command, limits: Limits, pose: SeenPose | None, now: float) -> str | None:
     """Why `command` must not be sent, or None when it may be.
 
-    `pose` is the newest pose and when it arrived, `goals` the last position sent to each servo, and `now` is
-    `time.monotonic()`.
+    `pose` is the newest pose and when it arrived, and `now` is `time.monotonic()`.
     """
     name = type(command).__name__
     if command.safety is Safety.READ:
@@ -90,7 +86,7 @@ def refusal(
         return f"{name} has safety class {command.safety}, and the safety layer never sends one"
     match command:
         case MoveServo():
-            return _move_refusal(command, limits, pose, goals, now)
+            return _move_refusal(command, limits, pose, now)
         case SetTorque(on=True) | SetServoTorque(on=True) | StopActionGroup():
             return None
         case SetTorque() | SetServoTorque():
@@ -99,9 +95,7 @@ def refusal(
             return f"{name} has no safety rule yet"
 
 
-def _move_refusal(
-    move: MoveServo, limits: Limits, pose: SeenPose | None, goals: Mapping[int, int], now: float
-) -> str | None:
+def _move_refusal(move: MoveServo, limits: Limits, pose: SeenPose | None, now: float) -> str | None:
     servo = move.servo
     low, high = limits.ranges[servo - 1]
     if not low <= move.position <= high:
@@ -114,13 +108,6 @@ def _move_refusal(
         return f"no pose has arrived, so servo {servo}'s position is unknown"
     if now - pose.at > limits.max_pose_age_s:
         return f"the newest pose is older than {limits.max_pose_age_s:g} s, so servo {servo}'s position is unknown"
-    current = settled_goal(goals.get(servo), pose.pose.positions[servo - 1])
-    step = abs(move.position - current)
-    if step > limits.max_step_counts:
-        return (
-            f"servo {servo} target {move.position} is {step} counts from its current {current}, "
-            f"over the step limit of {limits.max_step_counts}"
-        )
     return None
 
 
@@ -171,10 +158,15 @@ class SafeArm:
         """Read whatever is waiting without sending, and return it."""
         return self._client.poll()
 
-    def hold(self) -> None:
+    def hold(self, stops: Iterable[MoveServo] = ()) -> None:
         """Stop the arm where it is, with a `MoveServo` to every servo, which replaces any goal it was moving toward.
 
-        Each servo gets its `settled_goal`: its last goal if it reads within `SETTLED_COUNTS` of it, else its
+        A servo with a move in `stops` gets that move instead. The motion layer passes one for each moving servo, to
+        where it should be by now at the speed and acceleration it was moving with, so it brakes as hard as it was
+        told to. A pose can be 200 ms old, so a fast servo would turn back to it. A hold's gentler speed and
+        acceleration would carry a moving servo past its stop, and it would turn back too.
+
+        Every other servo gets its `settled_goal`: its last goal if it reads within `SETTLED_COUNTS` of it, else its
         position in the newest pose. A hold to the position a loaded servo reports would let it sag by its gap
         again. On the real arm each such hold dropped the elbow about 17 counts. See "What the hold check measured"
         in docs/protocol.md.
@@ -187,8 +179,10 @@ class SafeArm:
         pose = self._client.last_pose
         if pose is None:
             raise Refused("no pose has arrived, so there is no position to hold")
+        given = {move.servo: move for move in stops}
         moves = [
-            MoveServo(
+            given.get(servo)
+            or MoveServo(
                 servo=servo,
                 acceleration=HOLD_ACCELERATION,
                 position=settled_goal(self._goals.get(servo), position),
@@ -203,6 +197,6 @@ class SafeArm:
             self._goals[move.servo] = move.position
 
     def _check(self, command: Command) -> None:
-        reason = refusal(command, self.limits, self._client.last_pose, self._goals, time.monotonic())
+        reason = refusal(command, self.limits, self._client.last_pose, time.monotonic())
         if reason is not None:
             raise Refused(reason)

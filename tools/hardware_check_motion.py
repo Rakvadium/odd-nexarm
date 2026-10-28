@@ -22,7 +22,7 @@ from odd_nexarm.transport import RecordingTransport, SerialTransport, Transport
 
 BASE = 1
 TURN = 150
-"""About 13 degrees, at about 11.4 counts a degree. The motion layer must send it in chunks."""
+"""About 13 degrees, at about 11.4 counts a degree. The motion layer sends it as one write."""
 REACHED = 8
 """How many counts the base may read from its target and still count as there. On the real arm on 2026-10-26 it
 stopped 5 short of a target and 6 past its start on the way back, so 5 was too tight."""
@@ -33,9 +33,9 @@ FIRST_HOLD_SAG = 30
 
 GUARD_REACH: PerServo[int] = (TURN + 10, 33, 33, 33, 33, 33)
 """How far each servo may be sent from its start count. Only the base turns. The others may only take a hold."""
-GUARD_STEP = 145
-"""The most one write may send a servo from the guard's newest reading. A chunk moves a goal 60 counts, and a servo
-may read up to 80 short of the goal it starts from, so 140 plus 5 to spare."""
+GUARD_STEP = TURN + 20
+"""The most one write may send a servo from the guard's newest reading. A turn is one write of `TURN` counts from
+the base's goal, and the base read up to 6 counts off its goal on the real arm, so 20 to spare."""
 GUARD_MAX_SPEED = 200
 GUARD_MAX_ACCELERATION = 50
 
@@ -61,7 +61,7 @@ It opens the port with DTR and RTS off and listens {t.listen_s} s for the arm's 
 {t.settle_s} s. If a servo settles more than {first_hold_sag} counts, it stops there.
 
 Part 1 turns the base, servo 1, {turn} counts (about 13 degrees) over {t.turn_s} s, waits {t.pause_s} s, and turns it
-back over {t.turn_s} s. The motion layer sends each turn in small chunks.
+back over {t.turn_s} s. The motion layer sends each turn as one command.
 
 Part 2 starts a slow turn of the base, {turn} counts over {t.slow_s} s, and stops it from another thread after
 {t.stop_after_s} s. The base should stop partway and stay there. Then it turns the base back over {t.turn_s} s.
@@ -130,14 +130,15 @@ def sent_to_base(guard: MotionGuard, since: int) -> str:
 
 
 def turn(arm: SafeArm, mover: Mover, guard: MotionGuard, t: Timing) -> tuple[str, str, str]:
-    """Part 1. Turn the base `TURN` counts and back. Returns the answers about chunks, the target, and the return."""
+    """Part 1. Turn the base `TURN` counts and back. Returns the answers about the writes, the target, and the
+    return."""
     print("Part 1. Turn the base and back.")
     start = mover.where()[BASE - 1]
     target = start + TURN
     print(f"Turning the base from {start} to {target} over {t.turn_s} s.")
     sent, seen = len(guard.sent), len(guard.poses)
     mover.move(base_only(target), t.turn_s)
-    chunks = sum(move.servo == BASE for move in guard.sent[sent:])
+    writes = sum(move.servo == BASE for move in guard.sent[sent:])
     print(f"  Sent servo 1 to {sent_to_base(guard, sent)}.")
     arm.listen(t.pause_s)
     closest = min((pose[BASE - 1] for pose in guard.poses[seen:]), key=lambda count: abs(count - target))
@@ -151,7 +152,7 @@ def turn(arm: SafeArm, mover: Mover, guard: MotionGuard, t: Timing) -> tuple[str
     end = guard.poses[-1][BASE - 1]
     print(f"  The base ended at {end}. Its start was {start}.")
     return (
-        answer(chunks > 1, f"the turn went out in {chunks} write"),
+        answer(writes == 1, f"the turn went out in {writes} writes"),
         answer(abs(closest - target) <= REACHED, f"the base came no closer to its target {target} than {closest}"),
         answer(abs(end - start) <= REACHED, f"the base ended at {end}, its start was {start}"),
     )
@@ -200,7 +201,7 @@ def run_check(transport: Transport, log_path: Path, t: Timing = REAL) -> None:
     arm = SafeArm(guard)
     mover = Mover(arm)
     not_run = "not run (the check stopped before it)"
-    chunked = reached = returned = partway = stayed = others = not_run
+    one_write = reached = returned = partway = stayed = others = not_run
     why_not: str | None = "it did not run"
     try:
         print(f"Listening {t.listen_s} s before sending anything.")
@@ -216,7 +217,7 @@ def run_check(transport: Transport, log_path: Path, t: Timing = REAL) -> None:
         why_not = f"on the hold, {', '.join(sagged)}" if sagged else None
         if why_not is None:
             seen = len(guard.poses)
-            chunked, reached, returned = turn(arm, mover, guard, t)
+            one_write, reached, returned = turn(arm, mover, guard, t)
             partway, stayed = stop_partway(arm, mover, guard, t)
             furthest = tuple(
                 max((pose[index] - held[index] for pose in guard.poses[seen:]), key=abs) for index in range(6)
@@ -243,7 +244,7 @@ def run_check(transport: Transport, log_path: Path, t: Timing = REAL) -> None:
         log_path.write_text(recording.log_text(), encoding="utf-8")
     print("\nSummary")
     print("  Did the hold keep the arm still?", answer(why_not is None, why_not or ""))
-    print("  Did the turn go out in chunks?", chunked)
+    print("  Did the turn go out as one write?", one_write)
     print("  Did the base reach its target?", reached)
     print("  Did the base return to its start?", returned)
     print("  Did stop end the slow turn partway?", partway)

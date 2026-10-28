@@ -108,7 +108,7 @@ def test_the_websocket_streams_the_arms_counts_and_pose(client: TestClient) -> N
     assert 0 <= age < 0.5
 
 
-def test_a_move_goes_out_in_chunks_and_reports_when_it_finishes(client: TestClient, arm: FakeArm) -> None:
+def test_a_move_goes_out_as_one_command_and_reports_when_it_finishes(client: TestClient, arm: FakeArm) -> None:
     with client.websocket_connect("/ws") as socket:
         response = client.post("/api/move", json={"targets": [2179, None, None, None, None, None], "duration_s": 0.6})
         events = events_until(socket, "finished")
@@ -116,7 +116,7 @@ def test_a_move_goes_out_in_chunks_and_reports_when_it_finishes(client: TestClie
     assert (response.status_code, response.json()) == (200, {"action": "move"})
     assert events == [("started", "move"), ("finished", "move")]
     assert (base_moves(arm), state["counts"], state["goals"]) == (
-        [2079, 2129, 2179],
+        [2179],
         [2179, *REST[1:]],
         [2179, None, None, None, None, None],
     )
@@ -243,3 +243,9 @@ def test_a_dropped_connection_reads_disconnected_and_refuses_commands(client: Te
     assert (events, state["connected"], state["busy"]) == ([("disconnected", "")], False, None)
     assert (move.status_code, move.json()) == (503, {"detail": "the arm is disconnected"})
     assert client.post("/api/stop").status_code == 200
+
+
+def test_the_page_and_its_scripts_are_checked_for_changes_on_every_load(client: TestClient) -> None:
+    # A browser that cached an old drive.js kept the Home button doing nothing after the server was updated.
+    pages = [client.get(path) for path in ("/", "/static/drive.js")]
+    assert [(page.status_code, page.headers.get("cache-control")) for page in pages] == [(200, "no-cache")] * 2

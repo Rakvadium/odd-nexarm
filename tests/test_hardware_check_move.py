@@ -20,7 +20,7 @@ from odd_nexarm.protocol import (
     decode_command,
     encode,
 )
-from odd_nexarm.safety import Limits, SafeArm
+from odd_nexarm.safety import SafeArm
 
 MEASURED = [2029, 2078, 2032, 2113, 2047, 2048]
 """The counts the real arm reported on 2026-10-26."""
@@ -130,8 +130,8 @@ Listening 0.2 s.
   After hold 2  2029  2078  2015  2113  2047  2048
   Drift            0     0     0     0     0     0
 Trying three commands the safety layer must refuse.
-  Refused MoveServo(servo=5, acceleration=20, position=2547, speed=100), because servo 5 target 2547 is 500 counts \
-from its current 2047, over the step limit of 100.
+  Refused MoveServo(servo=5, acceleration=20, position=3073, speed=100), because servo 5 target 3073 is outside \
+its safe range 1024..3072.
   Refused FactoryReset(), because FactoryReset has safety class persistent, and the safety layer never sends one.
   Refused SetTorque(on=False), because torque off lets the arm fall.
   Nothing was written for them.
@@ -378,7 +378,7 @@ def test_the_guard_stops_a_large_move_that_a_loose_safety_layer_lets_through() -
     guard = MoveGuard(arm)
     guard.start = (2029, 2078, 2032, 2113, 2047, 2048)
     with pytest.raises(PermissionError):
-        SafeArm(guard, Limits(max_step_counts=1000)).send(move(5, 2547))
+        SafeArm(guard).send(move(5, 2547))
     assert arm.received == []
 
 

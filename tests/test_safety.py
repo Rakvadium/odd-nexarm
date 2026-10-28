@@ -53,13 +53,10 @@ def test_an_allowed_move_reaches_the_arm() -> None:
     assert (arm.received, arm.positions) == ([move(5, 2067, speed=400, acceleration=50)], [*MEASURED[:4], 2067, 2048])
 
 
-def test_a_step_of_100_is_sent_and_101_is_refused() -> None:
-    arm = streaming_arm()
-    safe = SafeArm(arm)
-    reason = refused(arm, move(5, 2148), safe)
-    safe.send(move(5, 2147))
-    assert reason == "servo 5 target 2148 is 101 counts from its current 2047, over the step limit of 100"
-    assert arm.received == [move(5, 2147)]
+def test_a_move_across_the_whole_safe_range_goes_out_in_one_command() -> None:
+    arm = streaming_arm([2029, 2078, 2032, 2113, 1024, 2048])
+    SafeArm(arm).send(move(5, 3072, speed=1500, acceleration=50))
+    assert arm.received == [move(5, 3072, speed=1500, acceleration=50)]
 
 
 @pytest.mark.parametrize(
@@ -79,7 +76,7 @@ def test_a_target_outside_the_servos_safe_range_is_refused_at_both_ends(start: i
 @pytest.mark.parametrize(
     ("command", "reason"),
     [
-        (move(5, 2047, speed=401), "speed 401 is over the limit of 400"),
+        (move(5, 2047, speed=1501), "speed 1501 is over the limit of 1500"),
         (move(5, 2047, acceleration=51), "acceleration 51 is over the limit of 50"),
         (SetTorque(on=False), "torque off lets the arm fall"),
         (SetServoTorque(servo=6, on=False), "torque off lets the arm fall"),
@@ -213,27 +210,23 @@ def test_hold_resends_the_goal_of_a_move_the_servo_settled_short_of() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("sag", "allowed", "too_far", "reason"),
-    [
-        (41, 2192, 2193, "servo 3 target 2193 is 101 counts from its current 2092, over the step limit of 100"),
-        (100, 2092, 2093, "servo 3 target 2093 is 101 counts from its current 1992, over the step limit of 100"),
-    ],
-    ids=["resting 41 short of its goal", "100 off its goal"],
-)
-def test_a_step_is_measured_from_the_goal_a_servo_rests_near_and_from_its_reading_when_it_is_far_off(
-    sag: int, allowed: int, too_far: int, reason: str
-) -> None:
+def test_hold_sends_a_given_stop_move_as_is_and_every_other_servo_to_its_settled_goal() -> None:
     arm = FakeArm(pose_interval_s=0.01)
     arm.positions = list(MEASURED)
-    arm.sag[2] = sag
+    arm.sag[2] = 17
     safe = SafeArm(arm)
-    safe.send(move(3, 2092))
+    safe.send(move(3, 2052))
     safe.listen(0.05)
     arm.received.clear()
-    assert refused(arm, move(3, too_far), safe) == reason
-    safe.send(move(3, allowed))
-    assert arm.received == [move(3, allowed)]
+    safe.hold([move(1, 2100, speed=300, acceleration=50)])
+    assert arm.received == [
+        move(1, 2100, speed=300, acceleration=50),
+        move(2, 2078),
+        move(3, 2052),
+        move(4, 2113),
+        move(5, 2047),
+        move(6, 2048),
+    ]
 
 
 def test_goals_shows_the_last_position_sent_to_each_servo_and_cannot_be_changed() -> None:
