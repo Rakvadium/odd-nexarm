@@ -75,7 +75,7 @@ def test_every_answer_is_yes_on_an_arm_whose_elbow_sags_17_counts(
         "  The base came closest to its target 2179 at 2179.\n",
         "  Sent servo 1 to 2029 at speed 180.\n",
         "  The base ended at 2029. Its start was 2029.\n",
-        f"  Sent servo 1 to 2179 at speed 90, {stopped} at speed 100.\n",
+        f"  Sent servo 1 to 2179 at speed 90, {stopped} at speed 90.\n",
         "  The move stopped and sent a hold.\n",
         f"  The base stopped at {stopped}.\n",
         f"  The furthest the base read from {stopped} since is +0.\n",

@@ -118,7 +118,7 @@ def test_stop_from_another_thread_holds_the_arm_partway() -> None:
         False,
         [
             go(1, 2179, speed=120),
-            move(1, stopped_at.position),
+            go(1, stopped_at.position, speed=120),
             move(2, 2078),
             move(3, 2032),
             move(4, 2113),

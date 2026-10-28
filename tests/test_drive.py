@@ -1,82 +1,101 @@
-"""The pure drive step: one move per pushed servo, topped up before it gets there, and a stop when let go."""
+"""The pure drive step: each pushed servo follows a commanded position, and letting go sends it one last time."""
 
-from odd_nexarm.motion.drive import NO_TRIPS, drive_step
-from odd_nexarm.motion.plan import Trip
-from odd_nexarm.protocol import MoveServo
+import math
+
+from odd_nexarm.motion.drive import NO_PUSHES, Push, Pushes, Velocity, drive_step
+from odd_nexarm.protocol import MoveServo, PerServo
 from odd_nexarm.safety import DEFAULT_LIMITS
 
 REST = (2029, 2078, 2032, 2113, 2048, 2048)
+STILL: Velocity = (0, 0, 0, 0, 0, 0)
 
 
 def go(servo: int, position: int, speed: int) -> MoveServo:
     return MoveServo(servo=servo, acceleration=50, position=position, speed=speed)
 
 
-def test_a_push_sends_one_move_half_a_second_ahead_at_the_pushed_speed() -> None:
-    trips, moves = drive_step(NO_TRIPS, REST, REST, 0.0, (400, 0, 0, 0, 0, -100), 0.0, DEFAULT_LIMITS)
-    assert moves == [go(1, 2229, 400), go(6, 1998, 100)]
-    assert trips[0] == Trip(2029, go(1, 2229, 400), 0.0)
-    assert trips[1:5] == (None, None, None, None)
+def step(
+    pushes: Pushes, velocity: Velocity, now: float, reading: PerServo[int] = REST
+) -> tuple[Pushes, list[MoveServo]]:
+    """One drive step from `REST`, with a fresh pose that reads `reading`."""
+    return drive_step(pushes, REST, reading, now, velocity, now, DEFAULT_LIMITS)
 
 
-def test_a_steady_push_sends_nothing_more_until_the_servo_is_halfway_to_its_goal() -> None:
-    trips, _ = drive_step(NO_TRIPS, REST, REST, 0.0, (400, 0, 0, 0, 0, 0), 0.0, DEFAULT_LIMITS)
-    # 0.2 s in, the base should be 80 counts along, 120 from its goal, more than half the 200 lead.
-    trips, moves = drive_step(trips, REST, (2109, *REST[1:]), 0.2, (400, 0, 0, 0, 0, 0), 0.2, DEFAULT_LIMITS)
+def test_a_push_starts_where_the_servo_rests_and_sends_nothing_yet() -> None:
+    pushes, moves = step(NO_PUSHES, (400, 0, 0, 0, 0, -100), 0.0)
     assert moves == []
-    # 0.3 s in, 120 along, 80 from its goal. It gets a new goal 200 ahead of where it should be.
-    trips, moves = drive_step(trips, REST, (2149, *REST[1:]), 0.3, (400, 0, 0, 0, 0, 0), 0.3, DEFAULT_LIMITS)
-    assert moves == [go(1, 2349, 400)]
-    assert trips[0] == Trip(2149, go(1, 2349, 400), 0.3)
+    assert pushes == (Push(2029, 0.0, 2029, 0, -math.inf), None, None, None, None, Push(2048, 0.0, 2048, 0, -math.inf))
 
 
-def test_a_new_speed_gets_a_new_move_and_a_small_wobble_does_not() -> None:
-    trips, _ = drive_step(NO_TRIPS, REST, REST, 0.0, (400, 0, 0, 0, 0, 0), 0.0, DEFAULT_LIMITS)
-    trips, wobble = drive_step(trips, REST, REST, 0.0, (420, 0, 0, 0, 0, 0), 0.05, DEFAULT_LIMITS)
-    _, faster = drive_step(trips, REST, (2049, *REST[1:]), 0.05, (800, 0, 0, 0, 0, 0), 0.05, DEFAULT_LIMITS)
-    assert (wobble, faster) == ([], [go(1, 2449, 800)])
+def test_the_commanded_position_moves_at_the_pushed_velocity_and_goes_out_as_the_goal() -> None:
+    pushes, _ = step(NO_PUSHES, (400, 0, 0, 0, 0, -100), 0.0)
+    _, moves = step(pushes, (400, 0, 0, 0, 0, -100), 0.05)
+    assert moves == [go(1, 2049, 400), go(6, 2043, 100)]
 
 
-def test_letting_go_stops_a_servo_where_it_should_be_by_now_so_it_slows_into_it() -> None:
-    trips, _ = drive_step(NO_TRIPS, REST, REST, 0.0, (400, 0, 0, 0, 0, 0), 0.0, DEFAULT_LIMITS)
-    # The newest pose is 0.1 s old and reads 40 along. Carried on at 400, it should be 80 along now.
-    trips, moves = drive_step(trips, REST, (2069, *REST[1:]), 0.1, (0, 0, 0, 0, 0, 0), 0.2, DEFAULT_LIMITS)
-    assert (trips, moves) == (NO_TRIPS, [go(1, 2109, 400)])
+def test_a_servo_gets_a_new_goal_at_most_every_50_ms() -> None:
+    pushes, _ = step(NO_PUSHES, (400, 0, 0, 0, 0, 0), 0.0)
+    pushes, first = step(pushes, (400, 0, 0, 0, 0, 0), 0.05)
+    pushes, soon = step(pushes, (400, 0, 0, 0, 0, 0), 0.07)
+    _, later = step(pushes, (400, 0, 0, 0, 0, 0), 0.11)
+    assert (first, soon, later) == ([go(1, 2049, 400)], [], [go(1, 2073, 400)])
 
 
-def test_a_servo_held_back_by_a_load_stops_near_where_it_reads() -> None:
-    trips, _ = drive_step(NO_TRIPS, REST, REST, 0.0, (0, 0, 400, 0, 0, 0), 0.0, DEFAULT_LIMITS)
-    # 1 s in it should be at its goal, 200 along, but it reads only 10 along in a fresh pose. It stops 0.3 s at 400,
-    # 120 counts, past its reading, the room a moving servo needs to slow down.
-    trips, moves = drive_step(
-        trips, REST, (2029, 2078, 2042, 2113, 2048, 2048), 1.0, (0, 0, 0, 0, 0, 0), 1.0, DEFAULT_LIMITS
-    )
-    assert moves == [go(3, 2162, 400)]
+def test_letting_go_sends_the_commanded_position_not_yet_sent_and_ends_the_push() -> None:
+    pushes, _ = step(NO_PUSHES, (400, 0, 0, 0, 0, 0), 0.0)
+    pushes, _ = step(pushes, (400, 0, 0, 0, 0, 0), 0.05)
+    pushes, _ = step(pushes, (400, 0, 0, 0, 0, 0), 0.08)
+    pushes, moves = step(pushes, STILL, 0.09)
+    assert (pushes, moves) == (NO_PUSHES, [go(1, 2061, 400)])
 
 
-def test_a_loaded_servo_that_reads_below_its_start_stops_at_its_start_and_does_not_sag() -> None:
-    trips, _ = drive_step(NO_TRIPS, REST, REST, 0.0, (0, 0, 400, 0, 0, 0), 0.0, DEFAULT_LIMITS)
-    _, moves = drive_step(
-        trips, REST, (2029, 2078, 1900, 2113, 2048, 2048), 0.05, (0, 0, 0, 0, 0, 0), 0.05, DEFAULT_LIMITS
-    )
-    assert moves == [go(3, 2032, 400)]
+def test_letting_go_sends_nothing_when_the_last_goal_is_already_the_commanded_position() -> None:
+    pushes, _ = step(NO_PUSHES, (400, 0, 0, 0, 0, 0), 0.0)
+    pushes, _ = step(pushes, (400, 0, 0, 0, 0, 0), 0.05)
+    assert step(pushes, STILL, 0.06) == (NO_PUSHES, [])
 
 
-def test_a_goal_stops_short_of_the_safe_range_edge_and_is_not_resent_there() -> None:
+def test_the_commanded_position_never_comes_from_a_reading() -> None:
+    pushes, _ = step(NO_PUSHES, (400, 0, 0, 0, 0, 0), 0.0)
+    # A pose 0.1 s old that reads the base 40 counts back changes nothing.
+    pushes, _ = drive_step(pushes, REST, (1989, *REST[1:]), 0.0, (400, 0, 0, 0, 0, 0), 0.1, DEFAULT_LIMITS)
+    assert pushes[0] is not None and round(pushes[0].at) == 2069
+
+
+def test_a_servo_held_back_by_a_load_is_not_commanded_far_past_where_it_reads() -> None:
+    pushes, _ = step(NO_PUSHES, (0, 0, 400, 0, 0, 0), 0.0)
+    for tick in range(1, 21):
+        pushes, _ = step(pushes, (0, 0, 400, 0, 0, 0), tick * 0.05)
+    # It reads 2032 the whole second. The leash is 80 counts plus 0.2 s at 400, so the elbow stops 160 ahead.
+    assert pushes[2] is not None and pushes[2].at == 2192
+
+
+def test_a_tighter_leash_never_pulls_the_commanded_position_back() -> None:
+    pushes, _ = step(NO_PUSHES, (0, 0, 400, 0, 0, 0), 0.0)
+    pushes, _ = step(pushes, (0, 0, 400, 0, 0, 0), 0.25)
+    pushes, moves = step(pushes, (0, 0, 400, 0, 0, 0), 0.3, (2029, 2078, 1900, 2113, 2048, 2048))
+    assert moves == []
+    assert pushes[2] is not None and pushes[2].at == 2132
+
+
+def test_the_commanded_position_stops_short_of_the_safe_range_edge() -> None:
     near_edge = (3700, *REST[1:])
-    trips, moves = drive_step(NO_TRIPS, near_edge, near_edge, 0.0, (400, 0, 0, 0, 0, 0), 0.0, DEFAULT_LIMITS)
+    pushes, _ = drive_step(NO_PUSHES, near_edge, near_edge, 0.0, (400, 0, 0, 0, 0, 0), 0.0, DEFAULT_LIMITS)
+    pushes, moves = drive_step(pushes, near_edge, near_edge, 0.2, (400, 0, 0, 0, 0, 0), 0.2, DEFAULT_LIMITS)
     assert moves == [go(1, 3735, 400)]
-    _, moves = drive_step(trips, near_edge, (3735, *REST[1:]), 0.2, (400, 0, 0, 0, 0, 0), 0.2, DEFAULT_LIMITS)
+    _, moves = drive_step(pushes, near_edge, near_edge, 0.3, (400, 0, 0, 0, 0, 0), 0.3, DEFAULT_LIMITS)
     assert moves == []
 
 
 def test_a_servo_already_past_the_edge_margin_is_not_pulled_back() -> None:
     past = (3745, *REST[1:])
-    trips, moves = drive_step(NO_TRIPS, past, past, 0.0, (400, 0, 0, 0, 0, 0), 0.0, DEFAULT_LIMITS)
-    assert (trips, moves) == (NO_TRIPS, [])
+    pushes, _ = drive_step(NO_PUSHES, past, past, 0.0, (400, 0, 0, 0, 0, 0), 0.0, DEFAULT_LIMITS)
+    _, moves = drive_step(pushes, past, past, 0.2, (400, 0, 0, 0, 0, 0), 0.2, DEFAULT_LIMITS)
+    assert moves == []
 
 
-def test_reversing_sends_a_move_the_other_way_from_where_it_should_be() -> None:
-    trips, _ = drive_step(NO_TRIPS, REST, REST, 0.0, (400, 0, 0, 0, 0, 0), 0.0, DEFAULT_LIMITS)
-    _, moves = drive_step(trips, REST, (2069, *REST[1:]), 0.1, (-400, 0, 0, 0, 0, 0), 0.1, DEFAULT_LIMITS)
-    assert moves == [go(1, 1869, 400)]
+def test_reversing_turns_the_commanded_position_around_where_it_was() -> None:
+    pushes, _ = step(NO_PUSHES, (400, 0, 0, 0, 0, 0), 0.0)
+    pushes, _ = step(pushes, (400, 0, 0, 0, 0, 0), 0.1)
+    _, moves = step(pushes, (-400, 0, 0, 0, 0, 0), 0.16)
+    assert moves == [go(1, 2045, 400)]

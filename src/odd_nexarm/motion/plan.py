@@ -1,7 +1,7 @@
 """What a joint move is, and the one command per servo that makes it. Pure, with no I/O or clocks."""
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from odd_nexarm.protocol import MoveServo, PerServo
 from odd_nexarm.safety import Limits, settled_goal
@@ -15,8 +15,8 @@ SPEED_HEADROOM = 1.2
 """Each servo is sent this much faster than its distance over the move's time, as Hiwonder's app does, so it still
 arrives on time after speeding up and slowing down."""
 BRAKE_S = 0.3
-"""Room past a moving servo's reading for it to slow to a stop, in seconds at its speed. A guess: a servo stopped at
-its reading coasted past and turned back on the real arm on 2026-10-28, and the acceleration unit is unknown."""
+"""Room past a moving servo's reading for it to slow to a stop, in seconds at its speed. A guess, since the
+acceleration unit is unknown."""
 MIN_SPEED = 10
 """The slowest speed the app sends, and the lowest the wire format takes."""
 
@@ -59,9 +59,10 @@ class Trip:
         return self.start + way * round(max(0.0, min(should, carried)))
 
 
-def stops(trips: Iterable[Trip], reading: PerServo[int], read_at: float, now: float) -> dict[int, int]:
-    """Where to stop each servo on a trip, by servo number, for `SafeArm.hold`. See `Trip.stop_at`."""
-    return {trip.move.servo: trip.stop_at(now, reading[trip.move.servo - 1], read_at) for trip in trips}
+def stops(trips: Iterable[Trip], reading: PerServo[int], read_at: float, now: float) -> list[MoveServo]:
+    """A move to stop each servo on a trip, for `SafeArm.hold`, to where `Trip.stop_at` says. Each keeps its trip's
+    speed and acceleration, so the servo brakes as hard as it was told to and does not run past its stop."""
+    return [replace(trip.move, position=trip.stop_at(now, reading[trip.move.servo - 1], read_at)) for trip in trips]
 
 
 def per_servo[T](values: Iterable[T]) -> PerServo[T]:

@@ -210,7 +210,7 @@ def test_hold_resends_the_goal_of_a_move_the_servo_settled_short_of() -> None:
     )
 
 
-def test_hold_stops_a_servo_given_a_count_there_and_every_other_at_its_settled_goal() -> None:
+def test_hold_sends_a_given_stop_move_as_is_and_every_other_servo_to_its_settled_goal() -> None:
     arm = FakeArm(pose_interval_s=0.01)
     arm.positions = list(MEASURED)
     arm.sag[2] = 17
@@ -218,9 +218,9 @@ def test_hold_stops_a_servo_given_a_count_there_and_every_other_at_its_settled_g
     safe.send(move(3, 2052))
     safe.listen(0.05)
     arm.received.clear()
-    safe.hold({1: 2100})
+    safe.hold([move(1, 2100, speed=300, acceleration=50)])
     assert arm.received == [
-        move(1, 2100),
+        move(1, 2100, speed=300, acceleration=50),
         move(2, 2078),
         move(3, 2052),
         move(4, 2113),

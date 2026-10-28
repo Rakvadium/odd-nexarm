@@ -6,7 +6,7 @@ classes in docs/protocol.md.
 """
 
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -158,11 +158,13 @@ class SafeArm:
         """Read whatever is waiting without sending, and return it."""
         return self._client.poll()
 
-    def hold(self, at: Mapping[int, int] | None = None) -> None:
+    def hold(self, stops: Iterable[MoveServo] = ()) -> None:
         """Stop the arm where it is, with a `MoveServo` to every servo, which replaces any goal it was moving toward.
 
-        A servo in `at`, by servo number, stops at that count instead. The motion layer passes where a moving servo
-        should be by now, since a pose can be 200 ms old and a fast servo would turn back to it.
+        A servo with a move in `stops` gets that move instead. The motion layer passes one for each moving servo, to
+        where it should be by now at the speed and acceleration it was moving with, so it brakes as hard as it was
+        told to. A pose can be 200 ms old, so a fast servo would turn back to it. A hold's gentler speed and
+        acceleration would carry a moving servo past its stop, and it would turn back too.
 
         Every other servo gets its `settled_goal`: its last goal if it reads within `SETTLED_COUNTS` of it, else its
         position in the newest pose. A hold to the position a loaded servo reports would let it sag by its gap
@@ -177,11 +179,13 @@ class SafeArm:
         pose = self._client.last_pose
         if pose is None:
             raise Refused("no pose has arrived, so there is no position to hold")
+        given = {move.servo: move for move in stops}
         moves = [
-            MoveServo(
+            given.get(servo)
+            or MoveServo(
                 servo=servo,
                 acceleration=HOLD_ACCELERATION,
-                position=(at or {}).get(servo, settled_goal(self._goals.get(servo), position)),
+                position=settled_goal(self._goals.get(servo), position),
                 speed=HOLD_SPEED,
             )
             for servo, position in enumerate(pose.pose.positions, start=1)

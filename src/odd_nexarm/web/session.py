@@ -19,8 +19,8 @@ from dataclasses import dataclass, field, replace
 from typing import cast
 
 from odd_nexarm.motion import Library, Mover, Step, Target
-from odd_nexarm.motion.drive import NO_TRIPS, Velocity, drive_step
-from odd_nexarm.motion.plan import here, per_servo, stops
+from odd_nexarm.motion.drive import NO_PUSHES, Pushes, Velocity, drive_step
+from odd_nexarm.motion.plan import here, per_servo
 from odd_nexarm.protocol import Command, Inbound, PerServo, Pose
 from odd_nexarm.safety import Refused, SafeArm
 from odd_nexarm.transport import Transport
@@ -29,7 +29,7 @@ IDLE_POLL_S = 0.02
 ANSWER_TIMEOUT_S = 5.0
 EVENT_LIMIT = 100
 DEADMAN_S = 0.3
-"""A drive ends and holds when no drive message came for this long, so a page that froze or lost its connection
+"""A drive ends when no drive message came for this long, so a page that froze or lost its connection
 cannot leave the arm moving. The page sends one every 50 ms while a key is down."""
 STILL: Velocity = (0, 0, 0, 0, 0, 0)
 
@@ -202,8 +202,8 @@ class Session:
     def drive(self, velocity: Velocity) -> None:
         """Drive at `velocity` from now, from any thread. Starts a drive job when idle, and updates the running one.
 
-        All zeros ends the drive, which holds. Raises Busy while another job runs. Raises Refused after a `stop`,
-        until all zeros come or the messages pause for `DEADMAN_S`.
+        All zeros ends the drive, and each servo stops at its last commanded position. Raises Busy while another job
+        runs. Raises Refused after a `stop`, until all zeros come or the messages pause for `DEADMAN_S`.
         """
         with self._lock:
             if not self._state.connected:
@@ -227,8 +227,12 @@ class Session:
 
     def _drive(self) -> bool:
         """Drive each servo at the newest velocity, as `drive_step` does, until it is all zeros, `DEADMAN_S` passes
-        with no drive message, or a stop. Then hold, stopping each moving servo where it should be by now. True unless
-        a stop ended it. Runs on the worker.
+        with no drive message, or a stop. Then let go, which sends each pushed servo its last commanded position. True
+        unless a stop ended it. Runs on the worker.
+
+        Nothing holds at the end. A hold re-sends goals slower and more gently than the drive sent them, so a servo
+        still braking would run past its goal and turn back. A stop sends nothing more, so each servo stops at the
+        last goal it was sent, which it is braking into.
 
         A servo starts from where it is, as `Mover.where` gives it, so a sagging elbow does not drop when a drive
         starts.
@@ -237,7 +241,7 @@ class Session:
         seen = self._arm.last_pose
         if seen is None:
             raise Refused("no pose has arrived, so there is nowhere to drive from")
-        trips = NO_TRIPS
+        pushes = NO_PUSHES
         while True:
             with self._lock:
                 velocity, heard_at, stopping = self._velocity, self._heard_at, self._stopping
@@ -245,19 +249,22 @@ class Session:
             if stopping or not any(velocity) or now - heard_at > DEADMAN_S:
                 break
             seen = self._arm.last_pose or seen
-            reading = seen.pose.positions
-            where = here(reading, self._arm.goals)
-            trips, moves = drive_step(trips, where, reading, seen.at, velocity, now, self._arm.limits)
-            for move in moves:
-                self._arm.send(move)
+            pushes = self._drive_step(pushes, velocity, seen.pose.positions, seen.at)
             self._arm.poll()
             time.sleep(IDLE_POLL_S)
-        self._arm.poll()
-        seen = self._arm.last_pose or seen
-        self._arm.hold(
-            stops([trip for trip in trips if trip is not None], seen.pose.positions, seen.at, time.monotonic())
-        )
+        if not stopping:
+            seen = self._arm.last_pose or seen
+            self._drive_step(pushes, STILL, seen.pose.positions, seen.at)
         return not stopping
+
+    def _drive_step(self, pushes: Pushes, velocity: Velocity, reading: PerServo[int], read_at: float) -> Pushes:
+        """Send the moves `drive_step` gives for `velocity` now, from `reading`, the pose that arrived at `read_at`.
+        Return the pushes after them."""
+        where = here(reading, self._arm.goals)
+        pushes, moves = drive_step(pushes, where, reading, read_at, velocity, time.monotonic(), self._arm.limits)
+        for move in moves:
+            self._arm.send(move)
+        return pushes
 
     def _submit(self, action: str, run: Callable[[], object], wait: bool = True) -> object:
         """Queue a job, then wait for its answer and return it, or raise its error."""

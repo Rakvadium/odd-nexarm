@@ -53,7 +53,7 @@ def first_reply(socket: WebSocketTestSession) -> dict[str, object]:
             return message
 
 
-def test_driving_turns_the_base_at_about_the_commanded_rate_and_release_holds_it(
+def test_driving_turns_the_base_at_about_the_commanded_rate_and_it_stops_where_let_go(
     client: TestClient, arm: FakeArm
 ) -> None:
     with client.websocket_connect("/ws") as socket:
@@ -70,9 +70,10 @@ def test_driving_turns_the_base_at_about_the_commanded_rate_and_release_holds_it
         counts[0],
     )
     assert 160 <= turned <= 210, f"turned {turned} counts in 1 s at 200 counts/s"
-    # Each move runs half a second ahead and is topped up before the base gets there, so a 1 s drive is a handful
-    # of moves, not one every poll.
-    assert len(moves) <= 8, f"sent {len(moves)} moves in 1 s"
+    # The base follows its commanded position, sent at most every 50 ms, and its goal only ever moves its way, so it
+    # never turns back.
+    assert moves == sorted(moves)
+    assert len(moves) <= 22, f"sent {len(moves)} moves in 1 s"
 
 
 def test_a_drive_creeps_from_the_last_goal_so_a_sagging_elbow_does_not_drop(client: TestClient, arm: FakeArm) -> None:
@@ -171,7 +172,7 @@ def test_a_drive_starts_from_where_a_servo_reads_when_it_is_far_from_its_last_go
     assert min(base_moves(arm)[sent:]) >= 2600
 
 
-def test_a_servo_held_back_by_its_load_keeps_its_goal_close_and_stops_where_it_reads(
+def test_a_servo_held_back_by_its_load_keeps_its_goal_on_a_leash_and_rests_its_sag_short_of_it(
     client: TestClient, arm: FakeArm
 ) -> None:
     arm.sag[0] = 80
@@ -181,9 +182,9 @@ def test_a_servo_held_back_by_its_load_keeps_its_goal_close_and_stops_where_it_r
         events_until(socket, "finished")
     state = at_rest(client)
     counts, goal = base_of(state, "counts"), base_of(state, "goals")
-    # The base reads 80 short of every goal. Each goal runs at most 150 counts, half a second at 300, past where it
-    # should be, and a carried reading keeps where it should be close to where it is.
-    assert max(base_moves(arm)) - counts <= 80 + 150 + 30, f"a goal ran {max(base_moves(arm)) - counts} counts ahead"
+    # The base reads 80 short of every goal. The leash keeps its goal within 80 counts plus 0.2 s at 300, and the
+    # pose's age, of its reading.
+    assert max(base_moves(arm)) - counts <= 80 + 60 + 30, f"a goal ran {max(base_moves(arm)) - counts} counts ahead"
     assert goal - counts == 80
 
 

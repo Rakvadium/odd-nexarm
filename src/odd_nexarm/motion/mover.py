@@ -74,8 +74,7 @@ class Mover:
         """Hold the arm, and stop each servo still on its way where `Trip.stop_at` says."""
         self._arm.poll()
         seen = self._arm.last_pose
-        at = stops(self._trips, seen.pose.positions, seen.at, time.monotonic()) if seen is not None else {}
-        self._arm.hold(at)
+        self._arm.hold(stops(self._trips, seen.pose.positions, seen.at, time.monotonic()) if seen is not None else [])
 
     def _go(self, target: Target, duration_s: float) -> bool:
         reason = out_of_range(target, self._arm.limits)
