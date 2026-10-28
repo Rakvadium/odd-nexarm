@@ -14,6 +14,9 @@ MOVE_ACCELERATION = 50
 SPEED_HEADROOM = 1.2
 """Each servo is sent this much faster than its distance over the move's time, as Hiwonder's app does, so it still
 arrives on time after speeding up and slowing down."""
+BRAKE_S = 0.3
+"""Room past a moving servo's reading for it to slow to a stop, in seconds at its speed. A guess: a servo stopped at
+its reading coasted past and turned back on the real arm on 2026-10-28, and the acceleration unit is unknown."""
 MIN_SPEED = 10
 """The slowest speed the app sends, and the lowest the wire format takes."""
 
@@ -43,14 +46,16 @@ class Trip:
     def stop_at(self, now: float, reading: int, read_at: float) -> int:
         """Where to stop the servo at `now`, so it slows to a stop instead of turning back.
 
-        That is where it should be by now, ignoring speeding up, but no further than `reading`, read at `read_at`,
-        carried on at the move's speed since. A pose can be 200 ms old, so the reading alone is behind a moving servo,
-        and the carry puts it back. A servo held back by a load stops near where it reads, not where it should be.
-        It never goes back past `start`, so a loaded servo that barely moved keeps its goal and does not sag.
+        That is where it should be by now, ignoring speeding up. A moving servo trails that by about the distance it
+        needs to slow down, because it lost that much speeding up, so it slows to a stop there. A goal at where it is
+        would make it overshoot and turn back. It goes no further than `reading`, read at `read_at`, carried on at
+        the move's speed since, plus `BRAKE_S` of travel to slow down in. So a servo held back by a load stops near
+        where it reads, not where it should be. It never goes back past `start`, so a loaded servo that barely moved
+        keeps its goal and does not sag.
         """
         way = 1 if self.move.position >= self.start else -1
         should = min(self.move.speed * (now - self.sent_at), abs(self.move.position - self.start))
-        carried = way * (reading - self.start) + self.move.speed * max(0.0, now - read_at)
+        carried = way * (reading - self.start) + self.move.speed * (max(0.0, now - read_at) + BRAKE_S)
         return self.start + way * round(max(0.0, min(should, carried)))
 
 

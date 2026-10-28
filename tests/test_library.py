@@ -8,6 +8,8 @@ from odd_nexarm.motion import Library, LibraryError, Step
 
 REST = (2029, 2078, 2032, 2113, 2048, 2048)
 LOOK_LEFT = (2179, 2078, 2032, 2113, 2048, 2048)
+FOLDED = (2032, 2450, 1024, 1400, 2049, 2047)
+"""The committed rest pose, folded low so the arm holds itself easily."""
 
 
 def test_the_committed_examples_load_with_pose_names_replaced_by_counts() -> None:
@@ -15,8 +17,8 @@ def test_the_committed_examples_load_with_pose_names_replaced_by_counts() -> Non
     assert (library.poses(), library.sequences(), library.pose("rest"), library.sequence("look-around")) == (
         ["look-left", "rest"],
         ["look-around"],
-        REST,
-        [Step(LOOK_LEFT, 2.0, pause_s=1.0), Step(REST, 2.0)],
+        FOLDED,
+        [Step(LOOK_LEFT, 2.0, pause_s=1.0), Step(FOLDED, 2.0)],
     )
 
 

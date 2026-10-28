@@ -37,7 +37,7 @@ def test_a_new_speed_gets_a_new_move_and_a_small_wobble_does_not() -> None:
     assert (wobble, faster) == ([], [go(1, 2449, 800)])
 
 
-def test_letting_go_stops_a_servo_where_it_should_be_by_now() -> None:
+def test_letting_go_stops_a_servo_where_it_should_be_by_now_so_it_slows_into_it() -> None:
     trips, _ = drive_step(NO_TRIPS, REST, REST, 0.0, (400, 0, 0, 0, 0, 0), 0.0, DEFAULT_LIMITS)
     # The newest pose is 0.1 s old and reads 40 along. Carried on at 400, it should be 80 along now.
     trips, moves = drive_step(trips, REST, (2069, *REST[1:]), 0.1, (0, 0, 0, 0, 0, 0), 0.2, DEFAULT_LIMITS)
@@ -46,17 +46,18 @@ def test_letting_go_stops_a_servo_where_it_should_be_by_now() -> None:
 
 def test_a_servo_held_back_by_a_load_stops_near_where_it_reads() -> None:
     trips, _ = drive_step(NO_TRIPS, REST, REST, 0.0, (0, 0, 400, 0, 0, 0), 0.0, DEFAULT_LIMITS)
-    # 1 s in it should be at its goal, 200 along, but it reads only 10 along in a fresh pose.
+    # 1 s in it should be at its goal, 200 along, but it reads only 10 along in a fresh pose. It stops 0.3 s at 400,
+    # 120 counts, past its reading, the room a moving servo needs to slow down.
     trips, moves = drive_step(
         trips, REST, (2029, 2078, 2042, 2113, 2048, 2048), 1.0, (0, 0, 0, 0, 0, 0), 1.0, DEFAULT_LIMITS
     )
-    assert moves == [go(3, 2042, 400)]
+    assert moves == [go(3, 2162, 400)]
 
 
 def test_a_loaded_servo_that_reads_below_its_start_stops_at_its_start_and_does_not_sag() -> None:
     trips, _ = drive_step(NO_TRIPS, REST, REST, 0.0, (0, 0, 400, 0, 0, 0), 0.0, DEFAULT_LIMITS)
     _, moves = drive_step(
-        trips, REST, (2029, 2078, 1990, 2113, 2048, 2048), 0.05, (0, 0, 0, 0, 0, 0), 0.05, DEFAULT_LIMITS
+        trips, REST, (2029, 2078, 1900, 2113, 2048, 2048), 0.05, (0, 0, 0, 0, 0, 0), 0.05, DEFAULT_LIMITS
     )
     assert moves == [go(3, 2032, 400)]
 
