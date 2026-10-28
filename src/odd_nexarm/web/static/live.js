@@ -5,6 +5,7 @@
 const MAX_VELOCITY = 1000; // Counts per second at 100%. The server's MAX_VELOCITY, in odd_nexarm/motion/drive.py.
 const SEND_MS = 50;
 const DEADZONE = 0.15;
+const REBOUND_MS = 200;
 const STOP_BUTTON = 1; // B on a standard gamepad.
 const STILL = [0, 0, 0, 0, 0, 0];
 
@@ -22,6 +23,18 @@ const JOINTS = [
 function stick(value) {
   const size = Math.abs(value);
   return size < DEADZONE ? 0 : (Math.sign(value) * (size - DEADZONE)) / (1 - DEADZONE);
+}
+
+// A stick let go springs back past center for a moment, which reads as a short push the other way. `rebound`
+// drops a gamepad push the other way within REBOUND_MS of the last push one way, so letting go only stops the joint.
+// A stick swung across on purpose starts the other way REBOUND_MS late. `last` is the joint's { sign, at }.
+export function rebound(last, value, now) {
+  const sign = Math.sign(value);
+  if (sign === 0) return 0;
+  if (sign === -last.sign && now - last.at < REBOUND_MS) return 0;
+  last.sign = sign;
+  last.at = now;
+  return value;
 }
 
 function trigger(pad, minus, plus) {
@@ -46,12 +59,13 @@ export function createLiveDrive({ send, stop, toaster }) {
   let dead = false;
   let stopping = false; // While the stop request is in flight, so the all-zero message cannot overtake it.
   let complained = false;
+  const padPushes = JOINTS.map(() => ({ sign: 0, at: -Infinity })); // Each joint's last gamepad push, for `rebound`.
 
-  function pushes() {
+  function pushes(now) {
     return JOINTS.map((joint, index) => {
       let push = (keys.has(joint.keys[1]) ? 1 : 0) - (keys.has(joint.keys[0]) ? 1 : 0);
       for (const [button, sign] of held.values()) if (button === index) push += sign;
-      if (pad) push += joint.push(pad);
+      if (pad) push += rebound(padPushes[index], joint.push(pad), now);
       return Math.max(-1, Math.min(1, push));
     });
   }
@@ -83,7 +97,7 @@ export function createLiveDrive({ send, stop, toaster }) {
 
   function frame(now) {
     readGamepad();
-    const push = pushes();
+    const push = pushes(now);
     const pushing = push.some((value) => value !== 0);
     if (!pushing) complained = false;
     if (dead) {

@@ -67,7 +67,7 @@ Hold a key and the joint keeps turning until you let go. Hold several keys to mo
 
 + turns a servo's count up. For the base that is the arm's own left, the viewer's right when facing it (checked on the arm on 2026-10-26). Which way + turns the other joints has not been checked on the arm yet. A stick pushed right or up, and RT and RB, are +.
 
-- **Speed.** 100% turns a joint 1000 counts a second, about 88°. The setting goes from 10% to 100%. A stick or trigger pushed partway drives that much slower. A stick within 0.15 of center counts as centered.
+- **Speed.** 100% turns a joint 1000 counts a second, about 88°. The setting goes from 10% to 100%. A stick or trigger pushed partway drives that much slower. A stick within 0.15 of center counts as centered. A stick let go springs back past center for a moment, so a gamepad push the other way within 200 ms of the last push one way is ignored, and letting go only stops the joint.
 - **Hold buttons.** Each joint has a − and a + button. Pressing one drives, and lifting the pointer, or sliding it off the button, lets go.
 - **Gamepad.** The page reads the first gamepad with the standard mapping, and the badge shows its name. B stops the arm. Unplugging the gamepad lets go of everything it held.
 - **Letting go.** The arm holds where it was going. Switching to another window or tab also lets go of everything at once.
