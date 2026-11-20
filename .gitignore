@@ -16,3 +16,6 @@ __pycache__/
 
 # Logs from the hardware check scripts. Send them back by hand, never commit them.
 logs/
+
+# Scenes agents save: camera pictures and notes about the table at a moment.
+scenes/

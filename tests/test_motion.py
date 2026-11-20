@@ -8,7 +8,7 @@ import pytest
 from odd_nexarm.fake_arm import FakeArm
 from odd_nexarm.motion import Mover, Step
 from odd_nexarm.protocol import MoveServo
-from odd_nexarm.safety import Refused, SafeArm
+from odd_nexarm.safety import CAUTIOUS_LIMITS, Refused, SafeArm
 
 MEASURED = [2029, 2078, 2032, 2113, 2047, 2048]
 """The counts the real arm reported on 2026-10-26."""
@@ -27,7 +27,7 @@ def go(servo: int, position: int, speed: int) -> MoveServo:
 def travelling(positions: list[int] = MEASURED, pose_interval_s: float = 0.05) -> tuple[FakeArm, SafeArm, Mover]:
     arm = FakeArm(pose_interval_s=pose_interval_s, speed_scale=1.0)
     arm.positions = list(positions)
-    safe = SafeArm(arm)
+    safe = SafeArm(arm, CAUTIOUS_LIMITS)
     return arm, safe, Mover(safe)
 
 

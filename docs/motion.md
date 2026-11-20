@@ -13,13 +13,17 @@ mover.move((2179, None, None, None, None, None), 2.0)
 
 Each moving servo gets one command, straight to its target, as Hiwonder's app does. The servo speeds up, travels, and slows down by itself, so the move is one smooth motion.
 
-Each servo's speed is its distance over the move's time, plus 20%, at least 10 and at most the safety limit of 1500. Hiwonder's app works out speeds the same way, in `ServoTab._calc_time_based_speed`, and adds the same 20% so a servo still arrives on time after speeding up and slowing down. See [How command 5 gets its speeds](protocol.md#how-command-5-gets-its-speeds). Each servo's speed fits its own distance, so they all end together. Every move goes out at acceleration 50, the safety limit. The app sends 100.
+Each servo's speed is its distance over the move's time, plus 20%, at least 10 and at most the safety limit, 3400 by default. Hiwonder's app works out speeds the same way, in `ServoTab._calc_time_based_speed`, and adds the same 20% so a servo still arrives on time after speeding up and slowing down. See [How command 5 gets its speeds](protocol.md#how-command-5-gets-its-speeds). Each servo's speed fits its own distance, so they all end together. Every move goes out at acceleration 50. The app sends 100.
 
 Then it waits for the move's time to pass and for every moving servo to read within 80 counts of its target, or 1 second past the move's time, whichever comes first.
 
-Until 2026-10-27 the safety layer refused any step over 100 counts, so the motion layer sent a long move as 60-count chunks and waited for each to land. Each chunk sped up and stopped, and the arm only reports where it is every 200 ms, so a long move went move, stop, move, stop. The step limit is gone, and the speed limit and the safe ranges keep moves gentle.
+Until 2026-10-27 the safety layer refused any step over 100 counts, so the motion layer sent a long move as 60-count chunks and waited for each to land. Each chunk sped up and stopped, and the arm only reports where it is every 200 ms, so a long move went move, stop, move, stop. The step limit is gone. Since 2026-11-20 the safety layer only guards the hardware, so how gentle a move is depends on its time.
 
-A target outside a servo's safe range is refused before anything is sent.
+A target outside a servo's safe range is refused before anything is sent. By default the safe range is every count a servo takes, 0 to 4095.
+
+## Trajectories
+
+Agents move the arm with trajectories, keyframes the arm glides through in one smooth motion, by joint counts or by tool pose. A new one replaces a running one mid-motion. See [Trajectories](web.md#trajectories) and `odd_nexarm.motion.trajectory`.
 
 ## Goals, not readings
 

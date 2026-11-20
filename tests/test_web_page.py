@@ -86,6 +86,4 @@ def test_a_built_odd_design_logs_nothing(tmp_path: Path, caplog: pytest.LogCaptu
 
 
 def test_ranges_are_the_safety_layers_servo_ranges(tmp_path: Path) -> None:
-    assert page_client(tmp_path, None).get("/api/ranges").json() == {
-        "ranges": [[341, 3755], [1195, 2901], [1024, 3072], [683, 3413], [1024, 3072], [1024, 2731]]
-    }
+    assert page_client(tmp_path, None).get("/api/ranges").json() == {"ranges": [[0, 4095]] * 6}

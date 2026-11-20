@@ -15,7 +15,7 @@ FOLDED = (2032, 2450, 1024, 1400, 2049, 2047)
 def test_the_committed_examples_load_with_pose_names_replaced_by_counts() -> None:
     library = Library()
     assert (library.poses(), library.sequences(), library.pose("rest"), library.sequence("look-around")) == (
-        ["look-left", "rest"],
+        ["look-left", "ready", "rest"],
         ["look-around"],
         FOLDED,
         [Step(LOOK_LEFT, 2.0, pause_s=1.0), Step(FOLDED, 2.0)],
@@ -44,7 +44,7 @@ def test_a_saved_pose_and_sequence_read_back_the_same_and_are_plain_json(tmp_pat
     ("text", "reason"),
     [
         ("[2029, 2078]", "expected one value for each of the 6 servos, got 2"),
-        ("[300, null, null, null, null, null]", "servo 1 target 300 is outside its safe range 341..3755"),
+        ("[5000, null, null, null, null, null]", "servo 1 target 5000 is outside its safe range 0..4095"),
         ('["2029", null, null, null, null, null]', "expected a whole count or null, got '2029'"),
         ("[2029.5, null, null, null, null, null]", "expected a whole count or null, got 2029.5"),
         ('{"base": 2029}', "expected a list of six counts, got {'base': 2029}"),
@@ -105,8 +105,8 @@ def test_a_name_that_is_not_lowercase_words_and_hyphens_is_refused_before_any_fi
 
 def test_saving_a_pose_outside_a_safe_range_writes_nothing(tmp_path: Path) -> None:
     with pytest.raises(LibraryError) as raised:
-        Library(tmp_path).save_pose("reach", (2029, 2078, 2032, 2113, 2048, 2800))
+        Library(tmp_path).save_pose("reach", (2029, 2078, 2032, 2113, 2048, 4200))
     assert (str(raised.value), list(tmp_path.iterdir())) == (
-        "reach: servo 6 target 2800 is outside its safe range 1024..2731",
+        "reach: servo 6 target 4200 is outside its safe range 0..4095",
         [],
     )

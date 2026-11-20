@@ -3,8 +3,9 @@
 Threading. `SafeArm` is not thread-safe, so only the worker thread touches it. The worker polls the arm, runs one
 job at a time, and publishes a new `State` after every poll that brought a pose. Request threads only queue a job
 and wait for its answer. `stop` is the one exception: it calls `Mover.stop()` straight away from the request
-thread, which only raises a flag the worker sees. `drive` is the other: it only swaps in a new velocity, and starts
-a drive job when none runs.
+thread, which only raises a flag the worker sees. `drive` is another: it only swaps in a new velocity, and starts
+a drive job when none runs. `play` is the last: it only swaps in a new trajectory, and starts a trajectory job when
+none runs, so a trajectory replaces a running one mid-motion instead of waiting for it.
 
 The session lasts as long as the server, so `SafeArm.goals` lasts too. A move starts from the goals the last move
 left, which is what keeps a sagging elbow from dropping again on every move.
@@ -20,9 +21,10 @@ from typing import cast
 
 from odd_nexarm.motion import Library, Mover, Step, Target
 from odd_nexarm.motion.drive import NO_PUSHES, Pushes, Velocity, drive_step
-from odd_nexarm.motion.plan import here, per_servo
-from odd_nexarm.protocol import Command, Inbound, PerServo, Pose
-from odd_nexarm.safety import Refused, SafeArm
+from odd_nexarm.motion.plan import here, out_of_range, per_servo
+from odd_nexarm.motion.trajectory import JointKey, Player, ToolKey, Trajectory
+from odd_nexarm.protocol import Command, Inbound, MoveTo, PerServo, Pose
+from odd_nexarm.safety import Refused, SafeArm, reach_refusal
 from odd_nexarm.transport import Transport
 
 IDLE_POLL_S = 0.02
@@ -32,6 +34,10 @@ DEADMAN_S = 0.3
 """A drive ends when no drive message came for this long, so a page that froze or lost its connection
 cannot leave the arm moving. The page sends one every 50 ms while a key is down."""
 STILL: Velocity = (0, 0, 0, 0, 0, 0)
+ENDINGS = ("finished", "stopped", "replaced", "refused", "error")
+"""The event kinds that end a trajectory."""
+HOLD_WAIT_S = 1.0
+"""How long `play` waits for a hold, such as the one a stop queues, to finish before it gives up as busy."""
 
 
 class Busy(Exception):
@@ -60,7 +66,7 @@ class State:
 class Event:
     id: int
     kind: str
-    """One of `started`, `finished`, `stopped`, `refused`, `error`, `disconnected`."""
+    """One of `started`, `finished`, `stopped`, `replaced`, `refused`, `error`, `disconnected`."""
     action: str
     message: str
 
@@ -120,6 +126,10 @@ class Session:
         """False from a `stop` until a drive message with every velocity 0, or a pause of `DEADMAN_S` in the drive
         messages. A key still down when the operator hit stop must not start the arm again, and a key down streams
         a message every 50 ms."""
+        self._trajectories = 0
+        """How many trajectories `play` has taken, which numbers each one."""
+        self._next_trajectory: tuple[int, Trajectory] | None = None
+        """The trajectory to play next, from `play`, which the trajectory job takes on its next step."""
         self._quit = False
         self._worker = threading.Thread(target=self._work, name="arm-worker", daemon=True)
 
@@ -224,6 +234,120 @@ class Session:
                 raise Busy(f"busy with {busy}")
             self._waiting = Job("drive", self._drive)
             self._swap(busy="drive")
+
+    def play(self, trajectory: Trajectory) -> int:
+        """Play `trajectory` from now, from any thread, and return its number. It replaces a running trajectory
+        mid-motion, carrying on from where that one was and how fast it was going.
+
+        Its events name it `trajectory <number>`. `outcome` waits for the one that ends it. Raises Busy while another
+        kind of job runs, and Refused for a keyframe outside a servo's safe range.
+        """
+        if not trajectory.relative:
+            for key in trajectory.keys:
+                if isinstance(key, JointKey) and (reason := out_of_range(key.target, self._arm.limits)):
+                    raise Refused(reason)
+                if isinstance(key, ToolKey) and (reason := self._tool_refusal(key)):
+                    raise Refused(reason)
+        with self._lock:
+            if not self._state.connected:
+                raise Disconnected("the arm is disconnected")
+            if self._state.busy == "hold":
+                self._lock.wait_for(lambda: self._state.busy != "hold", HOLD_WAIT_S)
+            busy = self._state.busy
+            if busy not in (None, "trajectory"):
+                raise Busy(f"busy with {busy}. Stop it first, or wait for it to end")
+            self._trajectories += 1
+            number = self._trajectories
+            self._next_trajectory = (number, trajectory)
+            if busy is None:
+                self._waiting = Job("trajectory", self._play)
+                self._swap(busy="trajectory")
+            return number
+
+    def _tool_refusal(self, key: ToolKey) -> str | None:
+        """Why the safety layer would refuse `key`, a tool keyframe, with its missing fields filled from the newest
+        pose. None if it would not, or if no pose has come yet."""
+        seen = self._arm.last_pose
+        if seen is None:
+            return None
+        pose = seen.pose
+        x, y, z, pitch, roll, claw = (
+            given if given is not None else now
+            for given, now in zip(key.target, (pose.x, pose.y, pose.z, pose.pitch, pose.roll, pose.claw), strict=True)
+        )
+        move = MoveTo(
+            pitch=round(pitch, 1), x=round(x), y=round(y), z=round(z), roll=round(roll), claw=round(claw), time_ms=1
+        )
+        return reach_refusal(move, self._arm.limits)
+
+    def outcome(self, number: int, timeout_s: float) -> Event | None:
+        """The event that ended trajectory `number`, waiting up to `timeout_s` for it. None if it has not ended.
+        Raises KeyError for a number `play` has not given out."""
+        if not 1 <= number <= self._trajectories:
+            raise KeyError(f"no trajectory {number}. The newest is {self._trajectories}.")
+        action = f"trajectory {number}"
+
+        def ended() -> Event | None:
+            return next((e for e in self._events if e.action == action and e.kind in ENDINGS), None)
+
+        with self._lock:
+            self._lock.wait_for(lambda: ended() is not None or not self._state.connected, timeout_s)
+            return ended()
+
+    def _play(self) -> bool:
+        """Play each trajectory `play` hands over, as `Player` says, until the newest one is done or a stop. True
+        unless a stop ended it. Runs on the worker.
+
+        A stop sends nothing more, as for a drive, so each servo stops at the last goal it was sent, which is at most
+        `LEAD_S` ahead on its curve.
+        """
+        player: Player | None = None
+        number = 0
+        while True:
+            with self._lock:
+                pending, self._next_trajectory = self._next_trajectory, None
+                stopping = self._stopping
+                finished = pending is None and player is not None and player.done
+            if stopping:
+                if player is not None and not player.done:
+                    self._log("stopped", f"trajectory {number}", "")
+                return False
+            if finished:
+                seen = self._arm.last_pose
+                miss = player.miss(seen.pose) if player is not None and seen is not None else ""
+                self._log("finished", f"trajectory {number}", miss)
+                return True
+            self._arm.poll()
+            seen = self._arm.last_pose
+            if seen is None:
+                raise Refused("no pose has arrived, so there is nowhere to start from")
+            now = time.monotonic()
+            if pending is not None:
+                carry = None
+                if player is not None and not player.done:
+                    carry = player.carry(now)
+                    self._log("replaced", f"trajectory {number}", f"by trajectory {pending[0]}")
+                number, player = pending[0], None
+                self._log("started", f"trajectory {number}", "")
+                try:
+                    player = Player(pending[1], now, self._arm.limits, carry)
+                except ValueError as error:
+                    self._log("refused", f"trajectory {number}", str(error))
+                    continue
+            if player is None or player.done:
+                with self._lock:
+                    if self._next_trajectory is None:
+                        return True
+                continue
+            try:
+                where = here(seen.pose.positions, self._arm.goals)
+                for command in player.step(now, where, seen.pose, self._arm.tool_goal):
+                    self._arm.send(command)
+            except (ValueError, Refused) as error:
+                self._log("refused", f"trajectory {number}", str(error))
+                player = None
+                continue
+            time.sleep(IDLE_POLL_S)
 
     def _drive(self) -> bool:
         """Drive each servo at the newest velocity, as `drive_step` does, until it is all zeros, `DEADMAN_S` passes

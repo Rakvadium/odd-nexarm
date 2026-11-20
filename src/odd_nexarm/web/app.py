@@ -7,26 +7,40 @@ codes. The safety layer decides what reaches the arm, so nothing here repeats it
 import asyncio
 import logging
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from odd_nexarm.calibration import Projection, draw_grid, draw_tool
+from odd_nexarm.cameras import Camera, Frame, jpeg, rescale
 from odd_nexarm.motion import LibraryError
 from odd_nexarm.motion.drive import MAX_VELOCITY
 from odd_nexarm.motion.plan import per_servo
+from odd_nexarm.motion.trajectory import JOINTS, JointKey, Key, ToolKey, Trajectory
+from odd_nexarm.motion.trajectory import MAX_DURATION_S as MAX_TRAJECTORY_S
 from odd_nexarm.safety import DEFAULT_LIMITS, Refused
+from odd_nexarm.scenes import Scene, SceneError, Scenes
 
 from .session import Busy, Disconnected, Event, Session, State
 
 MAX_JOG_COUNTS = 100
 """The furthest one jog goes. A move goes further."""
 MAX_DURATION_S = 60.0
+FIRST_KEY_S = 0.05
+"""When a first keyframe at 0 s goes, as soon as the next goal can."""
+LIVE_EVERY_S = 0.1
+"""How often a live camera stream sends a frame."""
+PART_HEADER = b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+"""What starts each frame of a live camera stream, a multipart response the browser shows as video."""
+PART_END = bytes([13, 10])
+"""What ends each frame: a carriage return and a line feed."""
 HEARTBEAT_S = 1.0
 """How often `/ws` sends the state when nothing changed, so `pose_age_s` keeps counting up."""
 
@@ -59,6 +73,55 @@ class PlayRequest(Strict):
 
 class RecordRequest(Strict):
     overwrite: bool = False
+
+
+type Joint = Literal["base", "shoulder", "elbow", "wrist_pitch", "wrist_roll", "gripper"]
+
+
+class Lax(BaseModel):
+    """A request body that takes 2100.0 for 2100, for callers such as language models. Unknown fields are refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ToolPose(Lax):
+    x: float | None = None
+    y: float | None = None
+    z: float | None = None
+    pitch: float | None = None
+    roll: float | None = None
+    claw: float | None = None
+
+
+class Keyframe(Lax):
+    at_s: Annotated[float, Field(ge=0, le=MAX_TRAJECTORY_S)]
+    joints: dict[Joint, int] | None = None
+    tool: ToolPose | None = None
+
+    def key(self) -> Key:
+        if (self.joints is None) == (self.tool is None):
+            raise ValueError(f"the keyframe at {self.at_s:g} s needs joints or tool, and not both")
+        if self.joints is not None:
+            joints = self.joints
+            return JointKey(self.at_s, per_servo(joints.get(name) for name in JOINTS))  # pyright: ignore[reportArgumentType]
+        assert self.tool is not None
+        t = self.tool
+        return ToolKey(self.at_s, (t.x, t.y, t.z, t.pitch, t.roll, t.claw))
+
+
+class SceneRequest(Lax):
+    notes: str = ""
+
+
+def scene_message(scene: Scene) -> dict[str, object]:
+    return {"name": scene.name, "saved_at": scene.saved_at, "notes": scene.notes, "cameras": scene.cameras}
+
+
+class TrajectoryRequest(Lax):
+    keyframes: Annotated[list[Keyframe], Field(min_length=1)]
+    relative: bool = False
+    wait: bool = False
+    """Answer once the trajectory ends, instead of once it is handed over."""
 
 
 type CountsPerSecond = Annotated[float, Field(ge=-MAX_VELOCITY, le=MAX_VELOCITY)]
@@ -103,17 +166,36 @@ def odd_design_problem(folder: Path) -> str | None:
     return None
 
 
-def make_app(session: Session, odd_design: Path | None = None) -> FastAPI:
-    """The app over `session`. It starts the session when the server starts and closes it when the server stops.
+def outcome_message(event: Event | None) -> dict[str, object] | None:
+    return {"kind": event.kind, "message": event.message} if event else None
+
+
+def make_app(
+    session: Session,
+    odd_design: Path | None = None,
+    cameras: Sequence[Camera] = (),
+    scenes: Scenes | None = None,
+    projections: dict[str, Projection] | None = None,
+) -> FastAPI:
+    """The app over `session`. It starts the session and `cameras` when the server starts and closes them when the
+    server stops. `scenes` keeps saved scenes, in `scenes/` by default. `projections` are the cameras' calibrations,
+    by camera name, for drawing the table grid on their pictures.
 
     `odd_design` is the odd-design checkout the drive page loads its styles and behaviors from. Without it the
     page cannot load them.
     """
+    by_name = {camera.name: camera for camera in cameras}
+    saved = scenes or Scenes()
+    grids = projections or {}
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         session.start()
+        for camera in cameras:
+            camera.start()
         yield
+        for camera in cameras:
+            camera.close()
         session.close()
 
     app = FastAPI(title="odd-nexarm", lifespan=lifespan)
@@ -134,6 +216,10 @@ def make_app(session: Session, odd_design: Path | None = None) -> FastAPI:
     @app.exception_handler(Disconnected)
     async def disconnected(_: Request, error: Exception) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, status_code=503)
+
+    @app.exception_handler(SceneError)
+    async def bad_scene(_: Request, error: Exception) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=404 if "no scene" in str(error) else 422)
 
     @app.exception_handler(LibraryError)
     async def bad_library_input(_: Request, error: Exception) -> JSONResponse:
@@ -189,6 +275,11 @@ def make_app(session: Session, odd_design: Path | None = None) -> FastAPI:
     def sequences() -> dict[str, object]:
         return {"sequences": session.library.sequences()}
 
+    @app.get("/api/poses/{name}")
+    def pose(name: str) -> dict[str, object]:
+        """The counts saved as pose `name`, servo 1 first, null for a servo it leaves alone."""
+        return {"name": name, "counts": list(session.library.pose(name))}
+
     @app.post("/api/poses/{name}/play")
     def play_pose(name: str, request: PlayRequest) -> dict[str, object]:
         session.play_pose(name, request.duration_s)
@@ -204,6 +295,103 @@ def make_app(session: Session, odd_design: Path | None = None) -> FastAPI:
         if name in session.library.poses() and not (request and request.overwrite):
             raise HTTPException(409, f"pose {name} exists. Send overwrite: true to replace it.")
         return {"name": name, "counts": list(session.record_pose(name))}
+
+    @app.post("/api/trajectory")
+    def trajectory(request: TrajectoryRequest) -> dict[str, object]:
+        """Play keyframes from now, replacing any running trajectory. See docs/web.md."""
+        try:
+            keys = tuple(keyframe.key() for keyframe in request.keyframes)
+            if keys[0].at_s == 0:
+                # "Start here, now" is a natural first keyframe, so it goes right away instead of being refused.
+                keys = (replace(keys[0], at_s=FIRST_KEY_S), *keys[1:])
+            plan = Trajectory(keys, relative=request.relative)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        number = session.play(plan)
+        ended = session.outcome(number, plan.end_s + 10) if request.wait else None
+        return {"id": number, "outcome": outcome_message(ended), "state": state_message(session.state)}
+
+    @app.get("/api/trajectory/{number}")
+    def trajectory_outcome(
+        number: int, wait_s: Annotated[float, Query(ge=0, le=MAX_TRAJECTORY_S)] = 0
+    ) -> dict[str, object]:
+        """How trajectory `number` ended, waiting up to `wait_s` for it. `outcome` is null while it runs."""
+        try:
+            ended = session.outcome(number, wait_s)
+        except KeyError as error:
+            raise HTTPException(404, error.args[0]) from error
+        return {"id": number, "outcome": outcome_message(ended), "state": state_message(session.state)}
+
+    def overlay(frame: Frame, projection: Projection) -> Frame:
+        """`frame` with the table grid, and the ring under the gripper when a pose has come."""
+        picture = draw_grid(frame, projection)
+        pose = session.state.pose
+        return draw_tool(picture, projection, pose.x, pose.y, pose.z) if pose is not None else picture
+
+    @app.get("/api/cameras")
+    def camera_list() -> dict[str, object]:
+        return {
+            "cameras": [
+                {"name": camera.name, "problem": camera.problem, "calibrated": camera.name in grids}
+                for camera in cameras
+            ]
+        }
+
+    @app.get("/api/cameras/{name}.jpg")
+    def snapshot(name: str, width: Annotated[int | None, Query(ge=32, le=4096)] = None, grid: bool = False) -> Response:
+        """The newest frame from camera `name` as a JPEG, scaled down to `width` pixels wide. With `grid`, a
+        calibrated camera's picture carries the table grid in mm."""
+        camera = by_name.get(name)
+        if camera is None:
+            raise HTTPException(404, f"no camera named {name}. The cameras are {', '.join(by_name) or 'none'}.")
+        latest = camera.latest()
+        if latest is None:
+            raise HTTPException(503, f"camera {name} has no picture yet: {camera.problem}")
+        frame, at = latest
+        if grid and name in grids:
+            frame = overlay(frame, grids[name])
+        headers = {"X-Frame-Age-S": f"{time.monotonic() - at:.3f}"}
+        return Response(jpeg(frame, width), media_type="image/jpeg", headers=headers)
+
+    @app.get("/api/cameras/{name}.mjpg")
+    async def live(name: str, width: Annotated[int, Query(ge=32, le=4096)] = 960, grid: bool = False) -> Response:
+        """Camera `name` as a live MJPEG stream at about 10 frames a second, to watch in a browser. The server holds
+        the webcams, so other programs cannot open them while it runs."""
+        camera = by_name.get(name)
+        if camera is None:
+            raise HTTPException(404, f"no camera named {name}. The cameras are {', '.join(by_name) or 'none'}.")
+
+        async def frames() -> AsyncGenerator[bytes]:
+            while True:
+                latest = camera.latest()
+                if latest is not None:
+                    frame = overlay(latest[0], grids[name]) if grid and name in grids else latest[0]
+                    picture = await asyncio.to_thread(jpeg, frame, width)
+                    yield PART_HEADER + picture + PART_END
+                await asyncio.sleep(LIVE_EVERY_S)
+
+        return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+    @app.get("/api/scenes")
+    def scene_list() -> dict[str, object]:
+        return {"scenes": saved.names()}
+
+    @app.post("/api/scenes/{name}")
+    def save_scene(name: str, request: SceneRequest | None = None) -> dict[str, object]:
+        """Save a picture from every camera that has one, and the notes, as scene `name`."""
+        pictures = {camera.name: jpeg(latest[0]) for camera in cameras if (latest := camera.latest()) is not None}
+        return scene_message(saved.save(name, request.notes if request else "", pictures))
+
+    @app.get("/api/scenes/{name}")
+    def scene(name: str) -> dict[str, object]:
+        return scene_message(saved.get(name))
+
+    @app.get("/api/scenes/{name}/{camera}.jpg")
+    def scene_picture(name: str, camera: str, width: Annotated[int | None, Query(ge=32, le=4096)] = None) -> Response:
+        picture = saved.picture(name, camera)
+        if width is not None:
+            picture = rescale(picture, width)
+        return Response(picture, media_type="image/jpeg")
 
     def drive(text: str) -> dict[str, object] | None:
         """Pass one drive message to the session. A `refused` reply for the sender alone, or None when it went in."""

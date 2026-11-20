@@ -79,16 +79,16 @@ def test_a_tighter_leash_never_pulls_the_commanded_position_back() -> None:
 
 
 def test_the_commanded_position_stops_short_of_the_safe_range_edge() -> None:
-    near_edge = (3700, *REST[1:])
+    near_edge = (4040, *REST[1:])
     pushes, _ = drive_step(NO_PUSHES, near_edge, near_edge, 0.0, (400, 0, 0, 0, 0, 0), 0.0, DEFAULT_LIMITS)
     pushes, moves = drive_step(pushes, near_edge, near_edge, 0.2, (400, 0, 0, 0, 0, 0), 0.2, DEFAULT_LIMITS)
-    assert moves == [go(1, 3735, 400)]
+    assert moves == [go(1, 4075, 400)]
     _, moves = drive_step(pushes, near_edge, near_edge, 0.3, (400, 0, 0, 0, 0, 0), 0.3, DEFAULT_LIMITS)
     assert moves == []
 
 
 def test_a_servo_already_past_the_edge_margin_is_not_pulled_back() -> None:
-    past = (3745, *REST[1:])
+    past = (4085, *REST[1:])
     pushes, _ = drive_step(NO_PUSHES, past, past, 0.0, (400, 0, 0, 0, 0, 0), 0.0, DEFAULT_LIMITS)
     _, moves = drive_step(pushes, past, past, 0.2, (400, 0, 0, 0, 0, 0), 0.2, DEFAULT_LIMITS)
     assert moves == []
