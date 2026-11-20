@@ -176,10 +176,10 @@ def test_a_move_that_lands_just_after_an_idle_stop_is_busy_and_the_hold_still_ru
 
 
 def test_a_refused_move_is_409_with_the_reason_and_sends_nothing(client: TestClient, arm: FakeArm) -> None:
-    response = client.post("/api/move", json={"targets": [300, None, None, None, None, None], "duration_s": 1.0})
+    response = client.post("/api/move", json={"targets": [5000, None, None, None, None, None], "duration_s": 1.0})
     assert (response.status_code, response.json(), base_moves(arm)) == (
         409,
-        {"detail": "servo 1 target 300 is outside its safe range 341..3755"},
+        {"detail": "servo 1 target 5000 is outside its safe range 0..4095"},
         [],
     )
 

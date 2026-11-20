@@ -1,0 +1,70 @@
+# The arm for agents
+
+`odd_nexarm.agent` lets any agent use the arm: through MCP tools, or through the `nexarm` command for agents that run shell commands. Both talk HTTP to the web server, so every command passes the same safety layer as the drive page, and the drive page's Stop still works while an agent runs.
+
+## Start the server
+
+Only the owner, or the agent session the owner is working in directly, starts the server, from a terminal:
+
+```sh
+uv run python -m odd_nexarm.web --port COM3
+```
+
+The MCP server, the `nexarm` command, and any subagent never start it and never open a serial port. If the server is not running, they say so and stop. `tests/test_agent.py` checks that nothing in `odd_nexarm.agent` imports more than `httpx`, `mcp`, and itself.
+
+The server opens the two webcams by USB id, the Razer Kiyo Pro as `LongSide` and the Logitech C920 as `ShortSide`. `--camera NAME=MATCH` changes them. While the server runs, other programs cannot open the webcams. Watch them live in a browser at http://127.0.0.1:8000/api/cameras/LongSide.mjpg and http://127.0.0.1:8000/api/cameras/ShortSide.mjpg, adding `?grid=true` to see the table grid.
+
+## Give an agent the arm
+
+- **Claude Code in this repo** loads the `robot-arm` MCP server from `.mcp.json`, and `.claude/settings.json` enables it. A new session, or a subagent started as one, has the tools. Then a plain task works, such as "Use the Robot Arm to pick up the red die and place it on the fire symbol on the mat."
+- **Cursor**, and agents running in it such as Grok, does not load this repo's `.mcp.json`. The server is registered in the user's `~/.cursor/mcp.json` instead, as `"robot-arm": {"command": "uv", "args": ["run", "--directory", "C:/Users/xenos/Programming/robot-arm", "nexarm-mcp"]}`.
+- **Another MCP client** runs `uv run --directory <this folder> nexarm-mcp`, over stdio. The `--directory` matters: clients often start servers from another folder.
+- **An agent with a shell** runs `uv run nexarm guide`, then `uv run nexarm --help`. Pictures are saved as files, and their paths are printed. Only use this when the agent's file reader shows images. Cursor's does not, so an agent there must have the MCP tools.
+
+`NEXARM_URL` points either one at a server other than http://127.0.0.1:8000.
+
+The agent reads `src/odd_nexarm/agent/guide.md` first, through the `guide` tool or `nexarm guide`. It holds what the agent needs: the joints, the tool frame in mm, the cameras, how to move fluidly, and how to work gently. Keep it accurate. It is the agent's whole picture of the arm.
+
+## The tools
+
+| Tool | Does |
+| --- | --- |
+| `guide` | The guide above |
+| `get_state` | Each joint's reading and goal by name, the tool pose, and what runs |
+| `look` | A fresh picture from each camera, with the table grid on calibrated ones |
+| `move_joints`, `move_tool` | Go to one place over a time, by joint counts or tool pose |
+| `trajectory` | Glide through keyframes in one smooth motion |
+| `wait` | Wait for a motion started with `wait: false` |
+| `stop` | Stop the arm where it is |
+| `list_poses`, `go_to_pose`, `save_pose` | Named poses in `moves/poses/` |
+| `save_scene`, `list_scenes`, `show_scene` | Scenes, for putting the table back |
+
+Every motion replaces the one running, from where the arm is and as fast as it moves, so an agent never waits on the arm to send the next command. `wait`, the default, answers when a motion ends. `look` on a motion adds pictures as it ends.
+
+## Scenes
+
+A scene is a picture from each camera and the agent's notes, saved in `scenes/NAME/`, which git ignores. The guide tells every agent to save `start` before it touches the table, `done` when the task is done, and then to put things back to `start`. So after any task, the table is ready for the next run, and `done` shows the result. To reset by hand, give an agent "Put the table back the way it was in scene start."
+
+## Calibrate the cameras
+
+A calibrated camera's pictures carry a grid of the table every 50 mm, labeled in the arm's x and y, so an agent reads where an object stands instead of measuring pixels against the arm. Calibrate after setting up the cameras, and again whenever one moves:
+
+1. Wrap a small piece of brightly colored tape around the tip of the gripper's jaws, in a color nothing on the table has.
+2. With the server running, run:
+
+   ```sh
+   uv run python tools/calibrate_cameras.py --marker green
+   ```
+
+   It holds the tool at a dozen points above the table, finds the tape in each picture, fits each camera's projection, and saves `calibration.json`. It prints how far off the fit is on average, and saves each camera's picture with the grid under `logs/`.
+3. Check those pictures: the grid's lines should lie flat on the table, with x running out from the base. Then restart the server.
+
+## What runs have taught
+
+[agent-findings.md](agent-findings.md) records each run: what the agent did, where it struggled, and the general fix that followed.
+
+## Benchmark runs
+
+To compare models fairly, each benchmark agent starts in `C:\Users\xenos\Programming\robot-arm-arena\`, outside this repo, registered in T3 as the `robot-arm-arena` project. The folder holds only a short `AGENTS.md` that points to the `robot-arm` MCP tools, the MCP config, and Claude settings that deny reading this repo. So every model gets the same inputs: the task sentence, the guide, and the tools. None can read the code, these docs, or the notes from earlier runs. Agents in Cursor get the folder but not the deny rules, and load the MCP server from `~/.cursor/mcp.json`.
+
+Before each run, put the table back in its starting layout and empty `scenes/`, so no agent sees another's notes. Run models one at a time.

@@ -2,7 +2,7 @@
 
 The web server, `odd_nexarm.web`, lets a browser drive the arm. It serves the drive page at `/`, and the API and stream below.
 
-It reaches the arm only through `SafeArm` and `Mover`, so every command passes the safety checks. Torque off, coordinate moves, and every persistent command are not reachable from it.
+It reaches the arm only through `SafeArm`, so every command passes the safety checks. Torque off and every persistent command are not reachable from it. Agents use it through `odd_nexarm.agent`, described in [agent.md](agent.md).
 
 ## Start it
 
@@ -16,7 +16,9 @@ uv run python -m odd_nexarm.web --fake
 uv run python -m odd_nexarm.web --port COM3
 ```
 
-`--port` drives the real arm on that serial port. Only the owner starts it this way, with the arm in view. Agents never do.
+`--port` drives the real arm on that serial port. Only the owner, or the agent session the owner is working in directly, starts it this way, from a terminal. Nothing an agent reaches through a tool starts it.
+
+The server also serves the webcams. `--camera NAME=MATCH`, repeated, names each one by USB id or part of its device name. The default is the owner's two, `LongSide` and `ShortSide`. `--fake-cameras` serves gray pictures instead. If `calibration.json` exists, the server loads it at startup, so calibrated cameras can draw the table grid.
 
 The server listens on `http://127.0.0.1:8000`, on this computer only. `--http-port` changes the port.
 
@@ -65,7 +67,7 @@ Hold a key and the joint keeps turning until you let go. Hold several keys to mo
 | Wrist roll | G and T | Right stick across |
 | Gripper | H and Y | LB and RB |
 
-+ turns a servo's count up. For the base that is the arm's own left, the viewer's right when facing it (checked on the arm on 2026-10-26). Which way + turns the other joints has not been checked on the arm yet. A stick pushed right or up, and RT and RB, are +.
++ turns a servo's count up. For the base that turns the arm toward the back wall, -y in the tool frame, which is the arm's own right (checked on the arm on 2026-11-20, against both cameras). A note from 2026-10-26 said the opposite. For the gripper, + closes the jaws. Which way + turns the other joints is easier to use through the tool frame in [agent.md](agent.md). A stick pushed right or up, and RT and RB, are +.
 
 - **Speed.** 100% turns a joint 1000 counts a second, about 88°. The setting goes from 10% to 100%. A stick or trigger pushed partway drives that much slower. A stick within 0.15 of center counts as centered. A stick let go springs back past center for a moment, so a gamepad push the other way within 200 ms of the last push one way is ignored, and letting go only stops the joint.
 - **Hold buttons.** Each joint has a − and a + button. Pressing one drives, and lifting the pointer, or sliding it off the button, lets go.
@@ -110,6 +112,17 @@ Every body is JSON. Counts are servo counts, servo 1 first. `null` in a target l
 | `POST /api/sequences/{name}/play` | | Plays a saved sequence. |
 | `POST /api/poses/{name}` | `{"overwrite": false}`, optional | Saves where the arm is as a pose, from `Mover.where()`. Returns `{"name": "wave", "counts": [...]}`. |
 
+| `POST /api/trajectory` | See [Trajectories](#trajectories) | Plays keyframes, replacing any running trajectory. |
+| `GET /api/trajectory/{id}` | `?wait_s=5`, optional | How trajectory `id` ended, waiting up to `wait_s`. |
+| `GET /api/poses/{name}` | | `{"name": "rest", "counts": [...]}`, the saved pose. |
+| `GET /api/cameras` | | `{"cameras": [{"name": "LongSide", "problem": null, "calibrated": true}]}` |
+| `GET /api/cameras/{name}.jpg` | `?width=768&grid=true`, optional | The newest frame as a JPEG. `grid` draws the table grid on a calibrated camera's picture. The `X-Frame-Age-S` header says how old the frame is. |
+| `GET /api/cameras/{name}.mjpg` | `?width=960&grid=true`, optional | A live stream of the camera for a browser, about 10 frames a second. |
+| `GET /api/scenes` | | `{"scenes": ["start"]}` |
+| `POST /api/scenes/{name}` | `{"notes": "red die at x 372, y 3"}` | Saves a picture from each camera and the notes as a scene. |
+| `GET /api/scenes/{name}` | | The scene's `notes`, `saved_at`, and `cameras`. |
+| `GET /api/scenes/{name}/{camera}.jpg` | `?width=768`, optional | The scene's picture from that camera. |
+
 A command that started returns 200 and `{"action": "<name>"}`. Errors return `{"detail": "<why>"}`:
 
 - 409 when the safety layer refuses, with its reason. For example, `servo 1 target 300 is outside its safe range 341..3755`.
@@ -119,6 +132,31 @@ A command that started returns 200 and `{"action": "<name>"}`. Errors return `{"
 - 503 when the arm is disconnected.
 
 A refusal after a move started, such as a servo that fell too far behind, ends the move and shows up as a `refused` event on the stream.
+
+## Trajectories
+
+`POST /api/trajectory` plays keyframes the arm glides through in one smooth motion:
+
+```json
+{
+  "keyframes": [
+    {"at_s": 0.8, "tool": {"x": 300, "y": 0, "z": 60, "pitch": -90}},
+    {"at_s": 1.5, "tool": {"z": 15}},
+    {"at_s": 2.0, "joints": {"gripper": 2400}}
+  ],
+  "relative": false,
+  "wait": true
+}
+```
+
+- Each keyframe has `at_s`, its time from the start, going up, and either `joints`, counts by joint name, or `tool`, a pose for the arm's own kinematics. A field a keyframe leaves out keeps its value from the keyframe before.
+- `relative` makes every value an amount added to where the arm was when its run of keyframes began.
+- `wait` answers once the trajectory ends, with `outcome` set. Without it the answer comes at once, with `outcome` null.
+- The answer is `{"id": 3, "outcome": {"kind": "finished", "message": ""}, "state": {...}}`. `kind` is `finished`, `replaced`, `stopped`, or `refused`. A trajectory that finished far from its target says so in `message`.
+
+A new trajectory replaces a running one at once. Each servo carries on from its place and speed on the old curve, so the arm flows from one into the other. A trajectory while the page runs another kind of job, such as a move or a drive, is refused as busy, so the person at the page wins.
+
+The server follows a smooth curve through the keyframes, `odd_nexarm.motion.curve`. For joints it sends each servo a goal 0.1 s ahead on the curve, at most every 50 ms, as the drive does. For a tool pose it sends `MoveTo` along the curve every 0.1 s. A tool run starts from the last tool pose sent while the arm reads within 30 mm and 10 degrees of it, as a joint move starts from its last goals, so the arm does not sag a little more with every move. See `odd_nexarm.motion.trajectory`.
 
 ## The stream
 

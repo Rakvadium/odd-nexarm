@@ -147,13 +147,13 @@ def test_a_drive_while_a_move_runs_is_refused_as_busy(client: TestClient) -> Non
 
 
 def test_a_drive_stops_short_of_the_safe_range_edge(client: TestClient, arm: FakeArm) -> None:
-    arm.positions[0] = 3700
-    settled(client, lambda state: base_of(state, "counts") == 3700)
+    arm.positions[0] = 4040
+    settled(client, lambda state: base_of(state, "counts") == 4040)
     with client.websocket_connect("/ws") as socket:
         drive(socket, [300, 0, 0, 0, 0, 0], 0.6)
         socket.send_json({"type": "drive", "velocity": STILL})
         events_until(socket, "finished")
-    assert (max(base_moves(arm)), base_of(at_rest(client), "counts")) == (3735, 3735)
+    assert (max(base_moves(arm)), base_of(at_rest(client), "counts")) == (4075, 4075)
 
 
 def test_a_drive_starts_from_where_a_servo_reads_when_it_is_far_from_its_last_goal(

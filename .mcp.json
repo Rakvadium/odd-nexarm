@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "robot-arm": {
+      "command": "uv",
+      "args": ["run", "nexarm-mcp"]
+    }
+  }
+}

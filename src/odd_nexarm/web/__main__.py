@@ -1,4 +1,8 @@
-"""Start the web server: `python -m odd_nexarm.web --fake` or `--port COM3`. It listens on 127.0.0.1 only."""
+"""Start the web server: `python -m odd_nexarm.web --fake` or `--port COM3`. It listens on 127.0.0.1 only.
+
+Only a person at the arm, or the agent session they are working in directly, starts it with `--port`. Nothing an
+agent reaches through a tool, such as the MCP server or the `nexarm` command, starts it. See AGENTS.md.
+"""
 
 import argparse
 import os
@@ -6,6 +10,8 @@ from pathlib import Path
 
 import uvicorn
 
+from odd_nexarm import calibration
+from odd_nexarm.cameras import Camera, CameraSpec, FakeCamera, Webcam
 from odd_nexarm.fake_arm import FakeArm
 from odd_nexarm.motion import Library
 from odd_nexarm.transport import SerialTransport, Transport
@@ -17,6 +23,9 @@ REST = [2029, 2078, 2032, 2113, 2048, 2048]
 """The counts the real arm reported at rest on 2026-10-26."""
 ELBOW_SAG = 17
 """How far short of its goal the real elbow rests. See "What the hold check measured" in docs/protocol.md."""
+CAMERAS = ["LongSide=1532:0E05", "ShortSide=046D:08E5"]
+"""The owner's webcams: a Razer Kiyo Pro along the table's long side, and a Logitech C920 at its short side, facing
+the arm."""
 ODD_DESIGN = Path(__file__).resolve().parents[4] / "odd-design"
 """Where odd-design lives when it is checked out next to this repo."""
 
@@ -41,9 +50,19 @@ def main() -> None:
         default=Path(os.environ.get("ODD_DESIGN_DIR", ODD_DESIGN)),
         help="the odd-design checkout the page loads its styles from (default $ODD_DESIGN_DIR, else ../odd-design)",
     )
+    parser.add_argument(
+        "--camera",
+        action="append",
+        metavar="NAME=MATCH",
+        help="a webcam to serve, by USB id or part of its name. Repeat for more (default: " + ", ".join(CAMERAS) + ")",
+    )
+    parser.add_argument("--fake-cameras", action="store_true", help="serve gray pictures instead of webcams")
     args = parser.parse_args()
+    specs = [CameraSpec.parse(text) for text in args.camera or CAMERAS]
+    cameras: list[Camera] = [FakeCamera(spec.name) if args.fake_cameras else Webcam(spec) for spec in specs]
     transport: Transport = fake_arm() if args.fake else SerialTransport(args.port)
-    app = make_app(Session(transport, Library()), odd_design=args.odd_design)
+    projections = calibration.load()
+    app = make_app(Session(transport, Library()), odd_design=args.odd_design, cameras=cameras, projections=projections)
     uvicorn.run(app, host="127.0.0.1", port=args.http_port)
 
 

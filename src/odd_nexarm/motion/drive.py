@@ -29,7 +29,7 @@ MAX_VELOCITY = 1000
 """The fastest any servo is driven, in counts per second, about 88 degrees a second. The page's speed setting, 10% to
 100%, scales it."""
 DRIVE_ACCELERATION = 50
-"""The safety limit, so a servo picks up speed and stops quickly when a key goes down or up."""
+"""So a servo picks up speed and stops quickly when a key goes down or up."""
 SEND_EVERY_S = 0.05
 """The shortest time between two goals for one servo. Hiwonder's app sends a dragged slider's count this often."""
 LEASH_S = 0.2

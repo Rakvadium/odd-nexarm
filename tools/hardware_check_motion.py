@@ -17,7 +17,7 @@ from hardware_check_read import ALLOWED, LOG_DIR
 
 from odd_nexarm.motion import Mover
 from odd_nexarm.protocol import Command, Frame, MoveServo, PerServo, Pose, ReplyReader, Safety, decode_command
-from odd_nexarm.safety import Refused, SafeArm
+from odd_nexarm.safety import CAUTIOUS_LIMITS, Refused, SafeArm
 from odd_nexarm.transport import RecordingTransport, SerialTransport, Transport
 
 BASE = 1
@@ -198,7 +198,7 @@ def run_check(transport: Transport, log_path: Path, t: Timing = REAL) -> None:
     caller's job."""
     recording = RecordingTransport(transport)
     guard = MotionGuard(recording)
-    arm = SafeArm(guard)
+    arm = SafeArm(guard, CAUTIOUS_LIMITS)
     mover = Mover(arm)
     not_run = "not run (the check stopped before it)"
     one_write = reached = returned = partway = stayed = others = not_run

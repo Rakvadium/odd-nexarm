@@ -10,7 +10,7 @@ type Target = PerServo[int | None]
 """A count for each servo to go to, servo 1 first. None leaves that servo where it is."""
 
 MOVE_ACCELERATION = 50
-"""The acceleration every move is sent with, the safety limit. Hiwonder's app sends 100 by default."""
+"""The acceleration every move is sent with. Hiwonder's app sends 100 by default."""
 SPEED_HEADROOM = 1.2
 """Each servo is sent this much faster than its distance over the move's time, as Hiwonder's app does, so it still
 arrives on time after speeding up and slowing down."""
