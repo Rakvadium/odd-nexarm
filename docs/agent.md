@@ -47,17 +47,25 @@ A scene is a picture from each camera and the agent's notes, saved in `scenes/NA
 
 ## Calibrate the cameras
 
-A calibrated camera's pictures carry a grid of the table every 50 mm, labeled in the arm's x and y, so an agent reads where an object stands instead of measuring pixels against the arm. Calibrate after setting up the cameras, and again whenever one moves:
+A calibrated camera can show a grid of the table every 50 mm, labeled in the arm's x and y, and a ring on the table under the gripper. They are for people, in the live view with `?grid=true`. Agents get plain pictures. Calibrate after setting up the cameras, and again whenever one moves. With the server running:
 
-1. Wrap a small piece of brightly colored tape around the tip of the gripper's jaws, in a color nothing on the table has.
-2. With the server running, run:
+1. Clear the six default spots of objects, or pick your own with `--spot X,Y`: at least four, spread over the table, not in a line. Then run:
 
    ```sh
-   uv run python tools/calibrate_cameras.py --marker green
+   uv run python tools/calibrate_cameras.py capture
    ```
 
-   It holds the tool at a dozen points above the table, finds the tape in each picture, fits each camera's projection, and saves `calibration.json`. It prints how far off the fit is on average, and saves each camera's picture with the grid under `logs/`.
-3. Check those pictures: the grid's lines should lie flat on the table, with x running out from the base. Then restart the server.
+   It touches the gripper's tip to the table at each spot and saves a picture from each camera with a pixel ruler, under `logs/calibration/`.
+2. Open each `spotN-CAMERA-ruler.jpg`, find where the tip touches the table, and fill in its pixel as `[x, y]` in `logs/calibration/pixels.json`. Leave `null` where the tip is hidden. With colored tape around the jaws' tip, `capture --marker green` fills these in by itself.
+3. Run:
+
+   ```sh
+   uv run python tools/calibrate_cameras.py fit
+   ```
+
+   It fits each camera to the table, prints how far off each fit is and how far apart the two cameras put each spot, and saves `calibration.json` and a grid picture per camera in `logs/calibration/`. Under 5 px and about 15 mm apart is good. Check that the grid lies flat on the table, then restart the server.
+
+Touching the table is what makes it accurate. A fit from points held in the air put the same die 30 to 70 mm apart in the two cameras.
 
 ## What runs have taught
 
