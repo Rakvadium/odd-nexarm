@@ -23,7 +23,7 @@ from odd_nexarm.motion import Library, Mover, Step, Target
 from odd_nexarm.motion.drive import NO_PUSHES, Pushes, Velocity, drive_step
 from odd_nexarm.motion.plan import here, out_of_range, per_servo
 from odd_nexarm.motion.trajectory import JointKey, Player, ToolKey, Trajectory
-from odd_nexarm.protocol import Command, Inbound, MoveTo, PerServo, Pose
+from odd_nexarm.protocol import Beep, Command, Inbound, MoveTo, PerServo, Pose
 from odd_nexarm.safety import Refused, SafeArm, reach_refusal
 from odd_nexarm.transport import Transport
 
@@ -36,6 +36,8 @@ cannot leave the arm moving. The page sends one every 50 ms while a key is down.
 STILL: Velocity = (0, 0, 0, 0, 0, 0)
 ENDINGS = ("finished", "stopped", "replaced", "refused", "error")
 """The event kinds that end a trajectory."""
+BEEP_MS = 150
+BEEP_HZ = 2000
 HOLD_WAIT_S = 1.0
 """How long `play` waits for a hold, such as the one a stop queues, to finish before it gives up as busy."""
 
@@ -130,6 +132,8 @@ class Session:
         """How many trajectories `play` has taken, which numbers each one."""
         self._next_trajectory: tuple[int, Trajectory] | None = None
         """The trajectory to play next, from `play`, which the trajectory job takes on its next step."""
+        self.listeners: list[Callable[[Event], None]] = []
+        """Called with each new event, after it is logged, on whichever thread logged it."""
         self._quit = False
         self._worker = threading.Thread(target=self._work, name="arm-worker", daemon=True)
 
@@ -179,6 +183,10 @@ class Session:
     def play_sequence(self, name: str) -> None:
         steps: list[Step] = self.library.sequence(name)
         self._submit(f"sequence {name}", lambda: self._mover.play(steps))
+
+    def beep(self) -> None:
+        """Sound the arm's buzzer once, short and high, such as to mark a moment for a camera that records sound."""
+        self._submit("beep", lambda: self._arm.send(Beep(on_ms=BEEP_MS, off_ms=0, count=1, frequency_hz=BEEP_HZ)))
 
     def hold(self) -> None:
         self._submit("hold", self._arm.hold)
@@ -478,8 +486,11 @@ class Session:
     def _log(self, kind: str, action: str, message: str) -> None:
         with self._lock:
             last = self._events[-1].id if self._events else 0
-            self._events.append(Event(last + 1, kind, action, message))
+            event = Event(last + 1, kind, action, message)
+            self._events.append(event)
             self._swap()
+        for listener in self.listeners:
+            listener(event)
 
 
 def _answer(job: Job, result: object) -> None:

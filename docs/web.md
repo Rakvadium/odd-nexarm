@@ -206,3 +206,24 @@ A drive message that goes in gets no answer. One that does not gets an answer fo
 ```
 
 The message says why: a job is running, the arm is disconnected, the message has the wrong shape, or `stopped. Let go of every key, button, and stick to drive again`. That last one comes after a stop, until a drive message with all zeros comes or the drive messages pause for 300 ms.
+
+## Runs
+
+A run records one agent doing one task, so a video can be made from it. The owner, or the main session, starts a run before the agent gets its task and stops it after, with `tools/record_run.py` or these endpoints. The agent tools have no way to start or stop one.
+
+| Endpoint | Does |
+| --- | --- |
+| `POST /api/runs` | Start a run: `{"model": "Opus 5.5", "task": "..."}`. The arm beeps once, logged as `sync_beep`. 409 while one records |
+| `POST /api/runs/stop` | Stop it: `{"result": "success" \| "failure" \| "stopped", "notes": "..."}`. Answers with the scorecard |
+| `GET /api/runs` | `{"recording": id or null, "runs": [ids]}` |
+| `POST /api/runs/{id}/transcript` | Save the agent's messages, a JSON list, as the run's `transcript.json` |
+
+Each run is a folder in `runs/`, which git ignores, named for when it started and the model:
+
+- `run.json`: the model, the task, and the start time.
+- `timeline.jsonl`: one event per line, each with `t`, seconds since the start, and `kind`. `request` holds the keyframes an agent asked for, then come the session's events for it, such as `started` and `finished`. `look` names a picture an agent took, `scene` a scene it saved, and `pose` gives the tool pose five times a second.
+- `video/CAMERA.mp4`: each camera at 30 frames a second, black until its first frame, so frame N is at N / 30 seconds into the run.
+- `looks/`: each picture an agent took from `/api/cameras/NAME.jpg`, as it got it. Pictures with `grid=true` are for people and are not kept.
+- `scorecard.json`: the result, notes, duration, and how many motions, refusals, and looks.
+
+The beep is for a camera the server does not hold, such as a phone filming the main shot: its sound track hears the beep, which lines its clip up with the timeline.
