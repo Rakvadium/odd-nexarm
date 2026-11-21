@@ -25,6 +25,7 @@ from odd_nexarm.motion.drive import MAX_VELOCITY
 from odd_nexarm.motion.plan import per_servo
 from odd_nexarm.motion.trajectory import JOINTS, JointKey, Key, ToolKey, Trajectory
 from odd_nexarm.motion.trajectory import MAX_DURATION_S as MAX_TRAJECTORY_S
+from odd_nexarm.runs import Recorder, RunError
 from odd_nexarm.safety import DEFAULT_LIMITS, Refused
 from odd_nexarm.scenes import Scene, SceneError, Scenes
 
@@ -109,6 +110,16 @@ class Keyframe(Lax):
         return ToolKey(self.at_s, (t.x, t.y, t.z, t.pitch, t.roll, t.claw))
 
 
+class RunRequest(Strict):
+    model: Annotated[str, Field(min_length=1)]
+    task: Annotated[str, Field(min_length=1)]
+
+
+class StopRunRequest(Strict):
+    result: Literal["success", "failure", "stopped"]
+    notes: str = ""
+
+
 class SceneRequest(Lax):
     notes: str = ""
 
@@ -176,10 +187,11 @@ def make_app(
     cameras: Sequence[Camera] = (),
     scenes: Scenes | None = None,
     projections: dict[str, Projection] | None = None,
+    recorder: Recorder | None = None,
 ) -> FastAPI:
     """The app over `session`. It starts the session and `cameras` when the server starts and closes them when the
     server stops. `scenes` keeps saved scenes, in `scenes/` by default. `projections` are the cameras' calibrations,
-    by camera name, for drawing the table grid on their pictures.
+    by camera name, for drawing the table grid on their pictures. `recorder` records runs, in `runs/` by default.
 
     `odd_design` is the odd-design checkout the drive page loads its styles and behaviors from. Without it the
     page cannot load them.
@@ -188,12 +200,23 @@ def make_app(
     saved = scenes or Scenes()
     grids = projections or {}
 
+    def pose_now() -> dict[str, object] | None:
+        pose = session.state.pose
+        if pose is None:
+            return None
+        return {"x": pose.x, "y": pose.y, "z": pose.z, "pitch": pose.pitch, "roll": pose.roll, "claw": pose.claw}
+
+    runs = recorder or Recorder(cameras=cameras, pose=pose_now)
+    session.listeners.append(lambda event: runs.event(event.kind, action=event.action, message=event.message))
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         session.start()
         for camera in cameras:
             camera.start()
         yield
+        if runs.current is not None:
+            runs.stop("stopped", "the server stopped")
         for camera in cameras:
             camera.close()
         session.close()
@@ -220,6 +243,10 @@ def make_app(
     @app.exception_handler(SceneError)
     async def bad_scene(_: Request, error: Exception) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, status_code=404 if "no scene" in str(error) else 422)
+
+    @app.exception_handler(RunError)
+    async def bad_run(_: Request, error: Exception) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=404 if "no run" in str(error) else 409)
 
     @app.exception_handler(LibraryError)
     async def bad_library_input(_: Request, error: Exception) -> JSONResponse:
@@ -307,6 +334,7 @@ def make_app(
             plan = Trajectory(keys, relative=request.relative)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
+        runs.event("request", keyframes=[k.model_dump(exclude_none=True) for k in request.keyframes])
         number = session.play(plan)
         ended = session.outcome(number, plan.end_s + 10) if request.wait else None
         return {"id": number, "outcome": outcome_message(ended), "state": state_message(session.state)}
@@ -351,7 +379,11 @@ def make_app(
         if grid and name in grids:
             frame = overlay(frame, grids[name])
         headers = {"X-Frame-Age-S": f"{time.monotonic() - at:.3f}"}
-        return Response(jpeg(frame, width), media_type="image/jpeg", headers=headers)
+        picture = jpeg(frame, width)
+        if not grid:
+            # Agents look with plain pictures, so a run keeps each one as the agent saw it.
+            runs.look(name, picture)
+        return Response(picture, media_type="image/jpeg", headers=headers)
 
     @app.get("/api/cameras/{name}.mjpg")
     async def live(name: str, width: Annotated[int, Query(ge=32, le=4096)] = 960, grid: bool = False) -> Response:
@@ -380,7 +412,9 @@ def make_app(
     def save_scene(name: str, request: SceneRequest | None = None) -> dict[str, object]:
         """Save a picture from every camera that has one, and the notes, as scene `name`."""
         pictures = {camera.name: jpeg(latest[0]) for camera in cameras if (latest := camera.latest()) is not None}
-        return scene_message(saved.save(name, request.notes if request else "", pictures))
+        scene = saved.save(name, request.notes if request else "", pictures)
+        runs.event("scene", name=scene.name, notes=scene.notes)
+        return scene_message(scene)
 
     @app.get("/api/scenes/{name}")
     def scene(name: str) -> dict[str, object]:
@@ -392,6 +426,32 @@ def make_app(
         if width is not None:
             picture = rescale(picture, width)
         return Response(picture, media_type="image/jpeg")
+
+    @app.get("/api/runs")
+    def run_list() -> dict[str, object]:
+        """Every recorded run, and the one recording now, if any."""
+        current = runs.current
+        return {"recording": current.id if current else None, "runs": runs.runs()}
+
+    @app.post("/api/runs")
+    def start_run(request: RunRequest) -> dict[str, object]:
+        """Start recording a run, then beep once so a camera that records sound can line its clip up with it."""
+        run = runs.start(request.model, request.task)
+        try:
+            session.beep()
+            runs.event("sync_beep")
+        except (Busy, Disconnected, Refused) as error:
+            runs.event("sync_beep_failed", message=str(error))
+        return {"id": run.id, "folder": str(run.folder)}
+
+    @app.post("/api/runs/stop")
+    def stop_run(request: StopRunRequest) -> dict[str, object]:
+        return runs.stop(request.result, request.notes)
+
+    @app.post("/api/runs/{run_id}/transcript")
+    def save_transcript(run_id: str, messages: list[dict[str, object]]) -> dict[str, object]:
+        """Save an agent's messages as the run's transcript, for the video's thinking panel."""
+        return {"id": run_id, "path": str(runs.transcript(run_id, messages)), "messages": len(messages)}
 
     def drive(text: str) -> dict[str, object] | None:
         """Pass one drive message to the session. A `refused` reply for the sender alone, or None when it went in."""

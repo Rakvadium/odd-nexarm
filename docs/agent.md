@@ -21,6 +21,8 @@ The server opens the two webcams by USB id, the Razer Kiyo Pro as `LongSide` and
 - **Another MCP client** runs `uv run --directory <this folder> nexarm-mcp`, over stdio. The `--directory` matters: clients often start servers from another folder.
 - **An agent with a shell** runs `uv run nexarm guide`, then `uv run nexarm --help`. Pictures are saved as files, and their paths are printed. Only use this when the agent's file reader shows images. Cursor's does not, so an agent there must have the MCP tools.
 
+If an agent's `robot-arm` tools fail to connect, run `uv run --directory <this folder> nexarm-mcp` by hand. `failed to remove file ... nexarm-mcp.exe` means a leftover MCP server from an earlier session holds the file `uv` wants to reinstall: stop the stray `nexarm-mcp` processes, run `uv sync`, and start the agent again.
+
 `NEXARM_URL` points either one at a server other than http://127.0.0.1:8000.
 
 The agent reads `src/odd_nexarm/agent/guide.md` first, through the `guide` tool or `nexarm guide`. It holds what the agent needs: the joints, the tool frame in mm, the cameras, how to move fluidly, and how to work gently. Keep it accurate. It is the agent's whole picture of the arm.

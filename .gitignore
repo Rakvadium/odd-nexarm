@@ -19,3 +19,6 @@ logs/
 
 # Scenes agents save: camera pictures and notes about the table at a moment.
 scenes/
+
+# Runs the server records for videos: camera video, pictures, timelines. Large, and kept locally.
+runs/
