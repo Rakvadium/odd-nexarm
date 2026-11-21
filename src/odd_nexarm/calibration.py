@@ -1,11 +1,14 @@
-"""Where the arm's millimeters land in each camera's pictures, so a picture can carry a grid of the table.
+"""Where the table lands in each camera's pictures, so a picture can carry a grid of the table in mm.
 
-A camera turns a point in the room into a pixel by one 3-by-4 matrix, its projection, as long as the camera stays
-put. `fit_projection` finds that matrix from points whose place is known both ways: the arm's tool held at a
-reported x, y, z, and the pixel where the camera sees its tip. `tools/calibrate_cameras.py` collects those points.
+The table is flat, so one 3-by-3 mapping per camera, a homography, turns a spot on the table into a pixel, as long as
+the camera stays put. `fit_table` finds it from spots known both ways: the arm's tool touched to the table at a
+reported x and y, and the pixel where the camera sees the tip there. `tools/calibrate_cameras.py` collects them.
 
-With the projection, `draw_grid` draws lines on the table every 50 mm, labeled in the arm's own x and y, so an agent
-reads off where an object stands on the table instead of measuring pixels against the arm.
+Touching the table matters. A fit from points held in the air and stretched down to the table put the same die
+30 to 70 mm apart in the two cameras on 2026-11-20; one from table touches agreed within about 13 mm.
+
+With the mapping, `draw_grid` draws lines on the table every 50 mm, labeled in the arm's own x and y, and
+`draw_tool` marks the spot under the gripper. People see them in the live view. Agents get plain pictures.
 """
 
 import json
@@ -26,19 +29,23 @@ LABEL_YS = (-200, 0, 200)
 LABEL_XS = (150, 350)
 """Where along x each y line is labeled."""
 LINE_COLOR = (255, 255, 0)
+"""Cyan, in OpenCV's blue-green-red order."""
 TOOL_COLOR = (255, 0, 255)
 """Magenta, for the ring under the gripper."""
-"""Cyan, in OpenCV's blue-green-red order."""
 LABEL_COLOR = (0, 255, 255)
 """Yellow."""
 
 type Point3 = tuple[float, float, float]
+type Spot = tuple[float, float]
+"""x and y on the table, in mm."""
 type Pixel = tuple[float, float]
 
 
 @dataclass(frozen=True)
 class Projection:
-    """One camera's 3-by-4 projection matrix, for pictures `width` by `height` pixels."""
+    """One camera's mapping to pixels, for pictures `width` by `height` pixels.
+
+    `matrix` is 3 by 4 and takes x, y, z, 1. A table fit leaves the z column 0, so it holds only at table height."""
 
     matrix: tuple[tuple[float, ...], ...]
     width: int
@@ -51,20 +58,27 @@ class Projection:
         return float(x / w), float(y / w)
 
 
-def fit_projection(points: list[Point3], pixels: list[Pixel], width: int, height: int) -> Projection:
-    """The projection that best maps each of `points` to its pixel, by the direct linear transform. Needs at least
-    six points, and not all at one height, or the fit is not unique."""
-    if len(points) < 6 or len(points) != len(pixels):
-        raise ValueError(f"need at least 6 points with a pixel each, got {len(points)} and {len(pixels)}")
-    rows: list[list[float]] = []
-    for (x, y, z), (u, v) in zip(points, pixels, strict=True):
-        rows.append([x, y, z, 1, 0, 0, 0, 0, -u * x, -u * y, -u * z, -u])
-        rows.append([0, 0, 0, 0, x, y, z, 1, -v * x, -v * y, -v * z, -v])
-    _, _, vt = np.linalg.svd(np.array(rows))
-    matrix = vt[-1].reshape(3, 4)
-    fitted = Projection(tuple(tuple(float(n) for n in row) for row in matrix), width, height, 0.0)
-    errors = [np.hypot(*np.subtract(fitted.pixel(p), px)) for p, px in zip(points, pixels, strict=True)]
-    return Projection(fitted.matrix, width, height, float(np.mean(errors)))
+def fit_table(spots: list[Spot], pixels: list[Pixel], width: int, height: int) -> Projection:
+    """The mapping from table spots to pixels that best fits `spots` and the `pixels` where each was seen. Needs at
+    least four spots, not all in a line."""
+    if len(spots) < 4 or len(spots) != len(pixels):
+        raise ValueError(f"need at least 4 spots with a pixel each, got {len(spots)} and {len(pixels)}")
+    homography, _ = cv2.findHomography(np.array(spots, float), np.array(pixels, float))
+    if getattr(homography, "shape", None) != (3, 3):
+        # OpenCV returns None when no mapping fits, though its type hints say otherwise.
+        raise ValueError("the spots do not fit a flat table; check that no three of them are in a line")
+    h = homography / homography[2, 2]
+    matrix = tuple(tuple(float(v) for v in (row[0], row[1], 0.0, row[2])) for row in h)
+    fitted = Projection(matrix, width, height, 0.0)
+    errors = [np.hypot(*np.subtract(fitted.pixel((x, y, 0.0)), px)) for (x, y), px in zip(spots, pixels, strict=True)]
+    return Projection(matrix, width, height, round(float(np.mean(errors)), 1))
+
+
+def table_spot(projection: Projection, pixel: Pixel) -> Spot:
+    """Where on the table `pixel` is, by `projection`. The inverse of `Projection.pixel` at table height."""
+    m = np.array(projection.matrix)[:, [0, 1, 3]]
+    x, y, w = np.linalg.solve(m, np.array([pixel[0], pixel[1], 1.0]))
+    return float(x / w), float(y / w)
 
 
 def draw_grid(frame: Frame, projection: Projection) -> Frame:

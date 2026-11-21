@@ -1,21 +1,28 @@
-"""Calibrate the cameras: learn where the arm's millimeters land in each camera's pictures.
+"""Calibrate the cameras: learn where the table lands in each camera's pictures.
 
 Run it with the web server already running on the real arm, after the cameras are where they will stay, and again
-whenever a camera moves:
+whenever a camera moves. It works in two steps.
 
-    uv run python tools/calibrate_cameras.py --marker green
+    uv run python tools/calibrate_cameras.py capture
+    uv run python tools/calibrate_cameras.py fit
 
-It needs a small piece of brightly colored tape around the tip of the gripper's jaws, in a color nothing else on
-the table has. `--marker` names it. It moves the tool to each point in `POINTS`, jaws shut and pointing straight
-down, all high enough to clear small objects on the table, and finds the tape in each camera's picture by its color.
-With a dozen such points it fits each camera's projection and saves it to calibration.json. Restart the web server
-to load it, and then each calibrated camera's pictures can carry a millimeter grid of the table.
+`capture` touches the gripper's tip to the table at each spot in `SPOTS`, jaws shut and pointing down, and saves a
+picture from every camera at each, under logs/calibration/. Clear those spots of objects first, or pass your own
+with `--spot X,Y`, at least four, spread over the table and not in a line. Each picture carries a pixel ruler.
+Then it writes logs/calibration/pixels.json with a blank for each spot and camera: open each picture, find where
+the tip touches the table, and fill in its pixel as [x, y], or leave it null if the tip cannot be seen.
 
-It also saves each camera's picture with the grid drawn on it under logs/, to check by eye that the grid lines up
-with the table.
+With a small piece of brightly colored tape around the jaws' tip, `capture --marker green` finds the tape by its
+color and fills pixels.json in by itself. Check it anyway.
+
+`fit` reads pixels.json, fits each camera that has at least four pixels, and prints how far each spot is from the
+fit. If both cameras see a spot, it also prints how far apart the two cameras put it. Then it saves
+calibration.json and a picture from each camera with the grid drawn on it, logs/calibration/grid-NAME.jpg, to
+check by eye that the lines lie flat on the table. Restart the web server to load the calibration.
 """
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -24,25 +31,16 @@ import cv2
 import numpy as np
 
 from odd_nexarm.agent.api import ArmApi
-from odd_nexarm.calibration import Pixel, Point3, Projection, draw_grid, fit_projection, save
+from odd_nexarm.calibration import Pixel, Projection, Spot, draw_grid, fit_table, save, table_spot
 from odd_nexarm.cameras import Frame
 
-LOGS = Path(__file__).resolve().parents[1] / "logs"
-POINTS: list[tuple[float, float, float]] = [
-    (150, -110, 50),
-    (150, 0, 110),
-    (150, 110, 50),
-    (220, -110, 110),
-    (220, 0, 50),
-    (220, 110, 110),
-    (290, -100, 50),
-    (290, 0, 110),
-    (290, 100, 50),
-    (180, -60, 170),
-    (180, 60, 170),
-    (260, 0, 170),
-]
-"""x, y, z in mm for each calibration point. Mixed heights, so the fit is unique."""
+FOLDER = Path(__file__).resolve().parents[1] / "logs" / "calibration"
+SPOTS: list[Spot] = [(250, 0), (200, -150), (320, -160), (320, 150), (210, 170), (290, 60)]
+"""Table spots to touch, in mm. Clear of the dice in the owner's layout on 2026-11-20."""
+HOVER_Z = 60
+TOUCH_Z = 14
+"""The height asked for at each spot. The arm sags 10 to 20 mm when reaching out, so it lands on the table."""
+SETTLE_S = 0.8
 MARKERS: dict[str, list[tuple[tuple[int, int, int], tuple[int, int, int]]]] = {
     "green": [((40, 90, 90), (85, 255, 255))],
     "pink": [((140, 80, 110), (175, 255, 255))],
@@ -51,78 +49,126 @@ MARKERS: dict[str, list[tuple[tuple[int, int, int], tuple[int, int, int]]]] = {
     "red": [((0, 140, 110), (6, 255, 255)), ((172, 140, 110), (180, 255, 255))],
 }
 """Each tape color's ranges in OpenCV's HSV, where hue runs 0 to 180."""
-SETTLE_S = 0.6
-"""How long to wait after a move for the arm and the camera's exposure to settle."""
-MIN_AREA = 12
-"""The fewest pixels of the marker's color that count as finding it."""
-
-
-def grab(arm: ArmApi, camera: str) -> Frame:
-    """The average of two pictures a moment apart, which halves the camera's noise."""
-    frames: list[Frame] = []
-    for _ in range(2):
-        frame = cv2.imdecode(np.frombuffer(arm.look(camera).jpeg, np.uint8), cv2.IMREAD_COLOR)
-        if frame is None:
-            raise ValueError(f"camera {camera} sent a picture that would not decode")
-        frames.append(frame)
-        time.sleep(0.05)
-    return cv2.addWeighted(frames[0], 0.5, frames[1], 0.5, 0)
-
-
-def marker(frame: Frame, color: str) -> Pixel | None:
-    """The middle of the biggest patch of the marker's color, or None if there is none big enough."""
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    masks = [cv2.inRange(hsv, np.array(low, np.uint8), np.array(high, np.uint8)) for low, high in MARKERS[color]]
-    mask = masks[0] if len(masks) == 1 else cv2.bitwise_or(masks[0], masks[1])
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    count, _, stats, centers = cv2.connectedComponentsWithStats(mask)
-    if count < 2:
-        return None
-    biggest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    if stats[biggest, cv2.CC_STAT_AREA] < MIN_AREA:
-        return None
-    u, v = centers[biggest]
-    return float(u), float(v)
+MIN_MARKER_PX = 12
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--marker", choices=sorted(MARKERS), required=True, help="the color of the tape on the jaws")
-    color = parser.parse_args().marker
-    arm = ArmApi()
+    steps = parser.add_subparsers(dest="step", required=True)
+    capture = steps.add_parser("capture", help="touch the table at each spot and save pictures")
+    capture.add_argument("--spot", action="append", metavar="X,Y", help="a table spot in mm; repeat for each")
+    capture.add_argument("--marker", choices=sorted(MARKERS), help="the color of tape on the jaws, to find the tip")
+    steps.add_parser("fit", help="fit each camera from pixels.json and save calibration.json")
+    args = parser.parse_args()
+    if args.step == "capture":
+        spots = [_spot(text) for text in args.spot] if args.spot else SPOTS
+        capture_spots(ArmApi(), spots, args.marker)
+        return 0
+    return fit_cameras()
+
+
+def capture_spots(arm: ArmApi, spots: list[Spot], marker: str | None) -> None:
+    FOLDER.mkdir(parents=True, exist_ok=True)
     cameras = [c["name"] for c in arm.cameras() if c["problem"] is None]
-    seen: dict[str, tuple[list[Point3], list[Pixel]]] = {name: ([], []) for name in cameras}
-    size: dict[str, tuple[int, int]] = {}
-    for x, y, z in POINTS:
-        arm.trajectory([{"at_s": 1.5, "tool": {"x": x, "y": y, "z": z, "pitch": -90, "roll": 0, "claw": 40}}])
+    touched: list[dict[str, object]] = []
+    for i, (x, y) in enumerate(spots):
+        pitch = -90 if x < 300 else -80
+        arm.trajectory(
+            [
+                {"at_s": 1.5, "tool": {"x": x, "y": y, "z": HOVER_Z, "pitch": pitch, "roll": 0, "claw": 40}},
+                {"at_s": 2.5, "tool": {"z": TOUCH_Z}},
+            ]
+        )
         time.sleep(SETTLE_S)
         tool = arm.state()["tool"]
-        frames = {name: grab(arm, name) for name in cameras}
-        point = (float(tool["x"]), float(tool["y"]), float(tool["z"]))
+        pixels: dict[str, Pixel | None] = {}
         for name in cameras:
-            found = marker(frames[name], color)
-            size[name] = (frames[name].shape[1], frames[name].shape[0])
-            print(f"{name:10} tool at {point} -> {'not found' if found is None else f'pixel {found}'}")
-            if found is not None:
-                seen[name][0].append(point)
-                seen[name][1].append(found)
+            frame = _grab(arm, name)
+            cv2.imwrite(str(FOLDER / f"spot{i}-{name}.png"), frame)
+            cv2.imwrite(str(FOLDER / f"spot{i}-{name}-ruler.jpg"), _ruler(frame))
+            pixels[name] = _marker(frame, marker) if marker else None
+        touched.append({"spot": [tool["x"], tool["y"]], "z": tool["z"], "pixels": pixels})
+        print(f"spot {i}: tool at x {tool['x']}, y {tool['y']}, z {tool['z']}")
+        arm.trajectory([{"at_s": 0.8, "tool": {"z": HOVER_Z}}])
     arm.trajectory([{"at_s": 1.5, "joints": arm.pose("ready")}])
+    (FOLDER / "pixels.json").write_text(json.dumps(touched, indent=1) + "\n", encoding="utf-8")
+    print(f"Saved pictures and {FOLDER / 'pixels.json'}.")
+    if marker is None:
+        print("Fill in each pixel where the tip touches the table, then run: calibrate_cameras.py fit")
+
+
+def fit_cameras() -> int:
+    touched = json.loads((FOLDER / "pixels.json").read_text(encoding="utf-8"))
+    names = sorted({name for entry in touched for name in entry["pixels"]})
     projections: dict[str, Projection] = {}
-    for name, (points, pixels) in seen.items():
-        if len(points) < 6:
-            print(f"{name}: only {len(points)} points found, too few to calibrate")
+    for name in names:
+        seen = [(tuple(e["spot"]), tuple(e["pixels"][name])) for e in touched if e["pixels"].get(name)]
+        if len(seen) < 4:
+            print(f"{name}: only {len(seen)} pixels, need 4")
             continue
-        projections[name] = fit_projection(points, pixels, *size[name])
-        print(f"{name}: fitted from {len(points)} points, off by {projections[name].error_px:.1f} px on average")
-        LOGS.mkdir(exist_ok=True)
-        check = LOGS / f"calibration-{name}.jpg"
-        cv2.imwrite(str(check), draw_grid(grab(arm, name), projections[name]))
-        print(f"{name}: grid drawn on a fresh picture at {check}")
+        frame = cv2.imread(str(FOLDER / f"spot0-{name}.png"))
+        if frame is None:
+            print(f"{name}: spot0-{name}.png is missing, so the picture size is unknown")
+            continue
+        projection = fit_table([s for s, _ in seen], [p for _, p in seen], frame.shape[1], frame.shape[0])
+        projections[name] = projection
+        print(f"{name}: fitted from {len(seen)} spots, off by {projection.error_px} px on average")
+        cv2.imwrite(str(FOLDER / f"grid-{name}.jpg"), draw_grid(frame, projection))
+    if len(projections) == 2:
+        first, second = projections.values()
+        for entry in touched:
+            pixels = [entry["pixels"].get(name) for name in projections]
+            if all(pixels):
+                a, b = table_spot(first, tuple(pixels[0])), table_spot(second, tuple(pixels[1]))
+                print(f"spot {entry['spot']}: the cameras put it {np.hypot(a[0] - b[0], a[1] - b[1]):.0f} mm apart")
     if not projections:
         return 1
     save(projections)
-    print("Saved calibration.json. Restart the web server to draw the grid on pictures.")
+    print(f"Saved calibration.json. Check the grid pictures in {FOLDER}, then restart the web server.")
     return 0
+
+
+def _spot(text: str) -> Spot:
+    x, sep, y = text.partition(",")
+    if not sep:
+        raise SystemExit(f"expected X,Y in mm, such as 250,0, not {text!r}")
+    return float(x), float(y)
+
+
+def _grab(arm: ArmApi, camera: str) -> Frame:
+    frame = cv2.imdecode(np.frombuffer(arm.look(camera).jpeg, np.uint8), cv2.IMREAD_COLOR)
+    if frame is None:
+        raise ValueError(f"camera {camera} sent a picture that would not decode")
+    return frame
+
+
+def _ruler(frame: Frame) -> Frame:
+    """`frame` with a pixel ruler: a line every 50 px, labeled every 100, to read the tip's pixel off."""
+    picture = frame.copy()
+    height, width = picture.shape[:2]
+    for x in range(50, width, 50):
+        cv2.line(picture, (x, 0), (x, height), (0, 255, 255) if x % 100 == 0 else (0, 120, 120), 1)
+        if x % 100 == 0:
+            cv2.putText(picture, str(x), (x + 2, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 255), 1)
+    for y in range(50, height, 50):
+        cv2.line(picture, (0, y), (width, y), (0, 255, 255) if y % 100 == 0 else (0, 120, 120), 1)
+        if y % 100 == 0:
+            cv2.putText(picture, str(y), (2, y - 2), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 255), 1)
+    return picture
+
+
+def _marker(frame: Frame, color: str) -> Pixel | None:
+    """The middle of the biggest patch of the marker's color, or None if there is none big enough."""
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    masks = [cv2.inRange(hsv, np.array(low, np.uint8), np.array(high, np.uint8)) for low, high in MARKERS[color]]
+    mask = masks[0] if len(masks) == 1 else cv2.bitwise_or(masks[0], masks[1])
+    count, _, stats, centers = cv2.connectedComponentsWithStats(mask)
+    if count < 2:
+        return None
+    biggest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    if stats[biggest, cv2.CC_STAT_AREA] < MIN_MARKER_PX:
+        return None
+    return float(centers[biggest][0]), float(centers[biggest][1])
 
 
 if __name__ == "__main__":
