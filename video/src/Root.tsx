@@ -1,24 +1,38 @@
 import { Composition, staticFile } from "remotion";
-import { Episode as EpisodeView } from "./Episode";
-import { type Episode, FPS, INTRO_FRAMES, OUTRO_FRAMES, speedFor } from "./run";
+import { Episode as EpisodeView, type Layout } from "./Episode";
+import { Broadcast } from "./layouts/Broadcast";
+import { Multiview } from "./layouts/Multiview";
+import { type Episode, FPS, INTRO_FRAMES, OUTRO_FRAMES } from "./run";
+import { makeWarp } from "./warp";
 import "./style.css";
 
-type Props = { episode: Episode | null; speed: number | null };
+const LAYOUTS: { id: string; layout: Layout; theme: string }[] = [
+  { id: "Multiview", layout: Multiview, theme: "theme-mv" },
+  { id: "Broadcast", layout: Broadcast, theme: "theme-bc" },
+];
+
+type Props = { episode: Episode | null };
+
+const metadata = async ({ props }: { props: Props }) => {
+  const episode: Episode = props.episode ?? (await (await fetch(staticFile("episode/episode.json"))).json());
+  const main = Math.ceil(makeWarp(episode).length * FPS);
+  return { durationInFrames: INTRO_FRAMES + main + OUTRO_FRAMES, props: { episode } };
+};
 
 export const Root = () => (
-  <Composition
-    id="Episode"
-    component={EpisodeView}
-    width={1920}
-    height={1080}
-    fps={FPS}
-    durationInFrames={INTRO_FRAMES + OUTRO_FRAMES + FPS}
-    defaultProps={{ episode: null, speed: null } satisfies Props}
-    calculateMetadata={async ({ props }: { props: Props }) => {
-      const episode: Episode = props.episode ?? (await (await fetch(staticFile("episode/episode.json"))).json());
-      const speed = props.speed ?? speedFor(episode);
-      const main = Math.ceil((episode.duration_s / speed) * FPS);
-      return { durationInFrames: INTRO_FRAMES + main + OUTRO_FRAMES, props: { episode, speed } };
-    }}
-  />
+  <>
+    {LAYOUTS.map(({ id, layout, theme }) => (
+      <Composition
+        key={id}
+        id={id}
+        component={({ episode }: Props) => <EpisodeView episode={episode} layout={layout} theme={theme} />}
+        width={1920}
+        height={1080}
+        fps={FPS}
+        durationInFrames={INTRO_FRAMES + OUTRO_FRAMES + FPS}
+        defaultProps={{ episode: null } satisfies Props}
+        calculateMetadata={metadata}
+      />
+    ))}
+  </>
 );

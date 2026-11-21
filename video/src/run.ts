@@ -10,7 +10,9 @@ export type Episode = {
   model: string;
   task: string;
   duration_s: number;
-  // Until a little after the agent's last action. The scorecard's duration_s is the whole recording.
+  // When the agent got its task and when it said it was done. The recording runs on around them.
+  task_start_s: number;
+  task_end_s: number;
   cameras: string[];
   scorecard: { result: string; notes: string; motions: number; refused: number; looks: number; duration_s: number };
   looks: Look[];
@@ -23,13 +25,19 @@ export type Episode = {
 export const FPS = 30;
 export const INTRO_FRAMES = 3 * FPS;
 export const OUTRO_FRAMES = 6 * FPS;
-export const MAIN_SECONDS = 90;
-// A run plays sped up so its middle lasts about this long, but never slower than real time.
+export const LEAD_S = 1.5;
+export const TAIL_S = 2.5;
+// The run section shows a little before the task starts and after it ends, so neither edge is abrupt.
 
-export function speedFor(episode: Episode): number {
-  return Math.max(1, Math.round((episode.duration_s / MAIN_SECONDS) * 2) / 2);
-}
+// The run seconds the episode shows.
+export const shown = (episode: Episode) => ({
+  from: Math.max(0, episode.task_start_s - LEAD_S),
+  to: Math.min(episode.duration_s, episode.task_end_s + TAIL_S),
+});
 
+// The agent's time on the task at run time `t`: zero before it starts, stopped once it ends.
+export const taskTime = (episode: Episode, t: number) =>
+  Math.min(Math.max(0, t - episode.task_start_s), episode.task_end_s - episode.task_start_s);
 // The last item at or before `t`, from items sorted by `t`, or undefined if none has come yet.
 export function latest<T extends { t: number }>(items: T[], t: number): T | undefined {
   let found: T | undefined;

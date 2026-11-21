@@ -18,8 +18,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "runs"
 OUT = ROOT / "video" / "public" / "episode"
-TAIL_S = 4.0
-"""Seconds kept after the agent's last action, so the episode does not cut off as the arm settles."""
 SHOWN_KINDS = {"started", "finished", "stopped", "replaced", "refused", "error", "scene", "sync_beep"}
 """Timeline events the overlays use, besides poses, looks, and requests."""
 
@@ -52,11 +50,12 @@ def main() -> int:
     for look in sorted((run / "looks").glob("*.jpg")):
         shutil.copy(look, OUT / "looks" / look.name)
 
-    episode = {
+    messages = _messages(run, info)
+    episode: dict[str, object] = {
         "model": info["model"],
         "task": info["task"],
         "scorecard": scorecard,
-        "duration_s": _active_s(events, scorecard["duration_s"]),
+        "duration_s": scorecard["duration_s"],
         "cameras": cameras,
         "looks": [{"t": e["t"], "camera": e["camera"], "file": e["file"]} for e in events if e["kind"] == "look"],
         "requests": [e["t"] for e in events if e["kind"] == "request"],
@@ -70,18 +69,27 @@ def main() -> int:
             for e in events
             if e["kind"] in SHOWN_KINDS and e.get("action", "") != "beep"
         ],
-        "messages": _messages(run, info),
+        "messages": messages,
     }
+    acted = [float(e["t"]) for e in events if e["kind"] in {"request", "look"}]
+    start, end = _task_times(messages, acted, scorecard["duration_s"])
+    episode["task_start_s"], episode["task_end_s"] = start, end
     (OUT / "episode.json").write_text(json.dumps(episode, indent=1) + "\n", encoding="utf-8")
     print(f"Wrote {OUT}.")
     return 0
 
 
-def _active_s(events: list[dict[str, object]], recorded_s: float) -> float:
-    """How long the episode runs: until a little after the agent's last motion, look, or scene, since a run is often
-    stopped a while after the agent finishes."""
-    acted = [float(str(e["t"])) for e in events if e["kind"] in {"request", "look", "scene", "finished"}]
-    return min(recorded_s, round(max(acted, default=recorded_s) + TAIL_S, 1))
+def _task_times(messages: list[dict[str, object]], acted: list[float], recorded_s: float) -> tuple[float, float]:
+    """When the agent got its task and when it said it was done, in run seconds.
+
+    The recording runs on before and after, until someone stops it, so its length is not the agent's time. With a
+    transcript, the task starts at the user's message and ends at the agent's last message. Without one, it spans
+    `acted`, the agent's motions and looks."""
+    asked = [float(str(m["t"])) for m in messages if m["role"] == "user"]
+    said = [float(str(m["t"])) for m in messages if m["role"] == "assistant"]
+    start = asked[0] if asked else min(acted, default=0.0)
+    end = said[-1] if said else max(acted, default=recorded_s)
+    return round(max(0.0, start), 2), round(min(end, recorded_s), 2)
 
 
 def _messages(run: Path, info: dict[str, object]) -> list[dict[str, object]]:

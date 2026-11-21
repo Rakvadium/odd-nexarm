@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "studio": "remotion studio src/index.ts",
-    "render": "remotion render src/index.ts Episode out/episode.mp4",
-    "still": "remotion still src/index.ts Episode out/still.png --frame=300",
+    "render": "remotion render src/index.ts Multiview out/Multiview.mp4",
+    "render:broadcast": "remotion render src/index.ts Broadcast out/Broadcast.mp4",
+    "still": "remotion still src/index.ts Multiview out/Multiview.png --frame=1600",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
