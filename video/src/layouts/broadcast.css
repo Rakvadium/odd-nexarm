@@ -1,0 +1,158 @@
+/* Broadcast: solid blocks, a condensed face, square corners, and one strong color. Nothing is translucent. Every
+   element hugs an edge of the frame so the middle, where the arm works, stays clear. */
+
+@import url("https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@500&display=block");
+
+.bc {
+  position: absolute;
+  inset: 0;
+  background: #000;
+  font-family: "Barlow Condensed", sans-serif;
+  color: #fff;
+}
+
+.bc-main {
+  position: absolute;
+  inset: 0;
+}
+
+.bc-bug {
+  position: absolute;
+  top: 36px;
+  left: 36px;
+  display: flex;
+  align-items: stretch;
+  height: 56px;
+  font-size: 28px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.bc-bug > span,
+.bc-bug > strong {
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+}
+
+.bc-model {
+  background: #fff;
+  color: #000;
+  font-weight: 700;
+}
+
+.bc-clock {
+  min-width: 108px;
+  justify-content: center;
+  background: #111;
+  font-size: 36px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.bc-phase {
+  background: #111;
+  color: #9a9a9a;
+  font-size: 22px;
+}
+
+.bc-phase.working {
+  background: #d7261e;
+  color: #fff;
+}
+
+.bc-phase.done {
+  background: #1f8f4e;
+  color: #fff;
+}
+
+.bc-count {
+  background: rgba(0, 0, 0, 0.85);
+  font-size: 22px;
+  font-weight: 500;
+  color: #d0d0d0;
+}
+
+.bc-speed {
+  background: #fff;
+  color: #000;
+  font-size: 22px;
+}
+
+.bc-progress {
+  position: absolute;
+  left: 0;
+  bottom: -4px;
+  height: 4px;
+  background: #d7261e;
+}
+
+.bc-rail {
+  position: absolute;
+  top: 36px;
+  right: 36px;
+  width: 300px;
+  padding: 0 6px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: #000;
+}
+
+.bc-head {
+  margin: 0 -6px;
+  padding: 4px 10px;
+  font-size: 18px;
+  font-weight: 700;
+  text-transform: uppercase;
+  background: #111;
+}
+
+.bc-head-eyes {
+  background: #d7261e;
+}
+
+.bc-tile {
+  position: relative;
+  margin: 0;
+  height: 162px;
+  overflow: hidden;
+  background: #111;
+}
+
+.bc-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bc-tile figcaption {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  padding: 1px 8px;
+  font-size: 16px;
+  font-weight: 600;
+  text-transform: uppercase;
+  background: #000;
+}
+
+.bc-caption {
+  position: absolute;
+  left: 50%;
+  bottom: 56px;
+  width: 1200px;
+  margin: 0 0 0 -600px;
+  text-align: center;
+  font-family: Barlow, sans-serif;
+  font-size: 34px;
+  line-height: 1.45;
+}
+
+.bc-caption span {
+  padding: 4px 12px;
+  background: #000;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}

@@ -1,0 +1,173 @@
+/* Multiview: a flat grid on black with hairline gaps, one typeface, and one signal color for state. Geometry is
+   fixed to 1920 by 1080: the right column is 478 wide, four 16:9 tiles stacked to the full height. The main camera
+   fills the rest above a 150 px bar, cropped a little at its sides to fit. */
+
+@import url("https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;700&display=block");
+
+.mv {
+  position: absolute;
+  inset: 0;
+  background: #000;
+  color: #ededed;
+  font-family: "Inter Tight", sans-serif;
+  display: grid;
+  grid-template-columns: 1440px 478px;
+  grid-template-rows: 928px 150px;
+  gap: 2px;
+}
+
+.mv-main {
+  grid-column: 1;
+  grid-row: 1;
+  overflow: hidden;
+}
+
+.mv-side {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  display: grid;
+  grid-template-rows: repeat(4, 1fr);
+  gap: 2px;
+}
+
+.mv-tile {
+  position: relative;
+  margin: 0;
+  overflow: hidden;
+  background: #111;
+}
+
+.mv-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mv-tile figcaption {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  padding: 5px 10px;
+  font-size: 15px;
+  font-weight: 500;
+  background: #000;
+}
+
+.mv-eyes figcaption {
+  color: #000;
+  background: #ededed;
+}
+
+.mv-bar {
+  position: relative;
+  grid-column: 1;
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  gap: 36px;
+  padding: 0 32px;
+  background: #0d0d0d;
+}
+
+.mv-progress {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 2px;
+  background: #ededed;
+}
+
+.mv-clock {
+  width: 190px;
+  flex: none;
+}
+
+.mv-clock strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 64px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.mv-phase {
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.mv-phase::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.mv-phase.ready {
+  color: #8a8a8a;
+}
+
+.mv-phase.working {
+  color: #ff3b30;
+}
+
+.mv-phase.done {
+  color: #34c759;
+}
+
+.mv-words {
+  flex: 1;
+  min-width: 0;
+  padding-left: 36px;
+  border-left: 1px solid #262626;
+}
+
+.mv-words header {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  font-size: 16px;
+  color: #8a8a8a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mv-words header strong {
+  color: #ededed;
+  font-weight: 700;
+}
+
+.mv-words p {
+  margin: 8px 0 0;
+  font-size: 26px;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mv-counts {
+  display: flex;
+  gap: 28px;
+  flex: none;
+  margin: 0;
+  padding-left: 36px;
+  border-left: 1px solid #262626;
+}
+
+.mv-counts dt {
+  font-size: 14px;
+  color: #8a8a8a;
+}
+
+.mv-counts dd {
+  margin: 2px 0 0;
+  font-size: 30px;
+  font-variant-numeric: tabular-nums;
+}

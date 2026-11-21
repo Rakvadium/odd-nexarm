@@ -1,33 +1,37 @@
-import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, interpolate, useCurrentFrame } from "remotion";
 import { type Episode, clock } from "./run";
 
 const VERDICTS: Record<string, string> = { success: "Success", failure: "Failed", stopped: "Stopped" };
 
 export const EndCard = ({ episode }: { episode: Episode }) => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
   const score = episode.scorecard;
-  const stamp = spring({ frame, fps, config: { damping: 10, mass: 0.6 } });
+  const fade = interpolate(frame, [0, 12], [0, 1], { extrapolateRight: "clamp" });
   return (
     <AbsoluteFill className="card">
-      <span className="brand big">{episode.model}</span>
-      <h1 className={`verdict ${score.result}`} style={{ transform: `scale(${2 - stamp})`, opacity: stamp }}>
-        {VERDICTS[score.result] ?? score.result}
-      </h1>
-      <div className="scores">
-        <Score label="Time" value={clock(episode.duration_s)} />
-        <Score label="Motions" value={score.motions} />
-        <Score label="Looks" value={score.looks} />
-        <Score label="Refused" value={score.refused} />
+      <div style={{ opacity: fade, transform: `translateY(${interpolate(fade, [0, 1], [16, 0])}px)` }}>
+        <p className="card-kicker">{episode.model}</p>
+        <h1 className={`card-verdict ${score.result}`}>{VERDICTS[score.result] ?? score.result}</h1>
+        <dl className="card-scores">
+          <div>
+            <dt>Task time</dt>
+            <dd>{clock(episode.task_end_s - episode.task_start_s)}</dd>
+          </div>
+          <div>
+            <dt>Moves</dt>
+            <dd>{score.motions}</dd>
+          </div>
+          <div>
+            <dt>Looks</dt>
+            <dd>{score.looks}</dd>
+          </div>
+          <div>
+            <dt>Refused</dt>
+            <dd>{score.refused}</dd>
+          </div>
+        </dl>
+        {score.notes && <p className="card-note">{score.notes}</p>}
       </div>
-      {score.notes && <p className="card-task">{score.notes}</p>}
     </AbsoluteFill>
   );
 };
-
-const Score = ({ label, value }: { label: string; value: string | number }) => (
-  <div className="score">
-    <strong>{value}</strong>
-    <span>{label}</span>
-  </div>
-);
