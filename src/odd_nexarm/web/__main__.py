@@ -23,9 +23,10 @@ REST = [2029, 2078, 2032, 2113, 2048, 2048]
 """The counts the real arm reported at rest on 2026-10-26."""
 ELBOW_SAG = 17
 """How far short of its goal the real elbow rests. See "What the hold check measured" in docs/protocol.md."""
-CAMERAS = ["LongSide=1532:0E05", "ShortSide=046D:08E5"]
-"""The owner's webcams: a Razer Kiyo Pro along the table's long side, and a Logitech C920 at its short side, facing
-the arm."""
+CAMERAS = ["LongSide=7&31c36fd9", "ShortSide=6&13e9af92"]
+"""The owner's webcams: one Logitech C920 along the table's long side, and another at its short side, facing the arm.
+They are the same model, so each is found by its part of the Windows device path. Windows may change that part if a
+webcam moves to another USB port. Then `/api/cameras` says so and lists the paths that are connected."""
 ODD_DESIGN = Path(__file__).resolve().parents[4] / "odd-design"
 """Where odd-design lives when it is checked out next to this repo."""
 
@@ -54,7 +55,9 @@ def main() -> None:
         "--camera",
         action="append",
         metavar="NAME=MATCH",
-        help="a webcam to serve, by USB id or part of its name. Repeat for more (default: " + ", ".join(CAMERAS) + ")",
+        help="a webcam to serve, by USB id or part of its name or device path. Repeat for more (default: "
+        + ", ".join(CAMERAS)
+        + ")",
     )
     parser.add_argument("--fake-cameras", action="store_true", help="serve gray pictures instead of webcams")
     args = parser.parse_args()

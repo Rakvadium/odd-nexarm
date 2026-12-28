@@ -18,7 +18,7 @@ uv run python -m odd_nexarm.web --port COM3
 
 `--port` drives the real arm on that serial port. Only the owner, or the agent session the owner is working in directly, starts it this way, from a terminal. Nothing an agent reaches through a tool starts it.
 
-The server also serves the webcams. `--camera NAME=MATCH`, repeated, names each one by USB id or part of its device name. The default is the owner's two, `LongSide` and `ShortSide`. `--fake-cameras` serves gray pictures instead. If `calibration.json` exists, the server loads it at startup, so calibrated cameras can draw the table grid.
+The server also serves the webcams. `--camera NAME=MATCH`, repeated, names each one by USB id, or by part of its device name or Windows device path. Two webcams of the same model share a USB id and a name, so use the path, in quotes: `--camera "LongSide=7&31c36fd9"`. If a match fits no webcam or more than one, `/api/cameras` says so in `problem` and lists the paths. It also reports a webcam that sends only black. The default is the owner's two, `LongSide` and `ShortSide`. `--fake-cameras` serves gray pictures instead. If `calibration.json` exists, the server loads it at startup, so calibrated cameras can draw the table grid.
 
 The server listens on `http://127.0.0.1:8000`, on this computer only. `--http-port` changes the port.
 
