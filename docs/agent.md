@@ -12,7 +12,7 @@ uv run python -m odd_nexarm.web --port COM3
 
 The MCP server, the `nexarm` command, and any subagent never start it and never open a serial port. If the server is not running, they say so and stop. `tests/test_agent.py` checks that nothing in `odd_nexarm.agent` imports more than `httpx`, `mcp`, and itself.
 
-The server opens the two webcams by USB id, the Razer Kiyo Pro as `LongSide` and the Logitech C920 as `ShortSide`. `--camera NAME=MATCH` changes them. While the server runs, other programs cannot open the webcams. Watch them live in a browser at http://127.0.0.1:8000/api/cameras/LongSide.mjpg and http://127.0.0.1:8000/api/cameras/ShortSide.mjpg, adding `?grid=true` to see the table grid.
+The server opens the two webcams, both Logitech C920s, as `LongSide` and `ShortSide`. They share a USB id, so each is found by its Windows device path, set in `CAMERAS` in `odd_nexarm/web/__main__.py`. Moving one to another USB port may change its path. `--camera NAME=MATCH` changes them. While the server runs, other programs cannot open the webcams. Watch them live in a browser at http://127.0.0.1:8000/api/cameras/LongSide.mjpg and http://127.0.0.1:8000/api/cameras/ShortSide.mjpg, adding `?grid=true` to see the table grid.
 
 ## Give an agent the arm
 

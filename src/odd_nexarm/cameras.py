@@ -4,12 +4,14 @@ Opening a webcam takes seconds, so each `Webcam` opens its device once and reads
 newest. If the device is missing or another program holds it, the thread tries again every `RETRY_S`, and `problem`
 says what is wrong meanwhile.
 
-Windows renumbers webcams when one is plugged in or out, so a `Webcam` finds its device by USB id or by name each
-time it opens it. `FakeCamera` stands in for tests.
+Windows renumbers webcams when one is plugged in or out, so a `Webcam` finds its device by USB id, name, or device
+path each time it opens it. Two webcams of the same model share a USB id and a name, so only the path tells them
+apart. `FakeCamera` stands in for tests.
 """
 
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -25,11 +27,14 @@ CAPTURE_WIDTH = 1280
 CAPTURE_HEIGHT = 720
 RETRY_S = 2.0
 JPEG_QUALITY = 85
+BLACK_MAX = 8
+"""A picture whose brightest value, out of 255, is no more than this is black. A failing webcam sends all zeros, and
+even a dark room has brighter spots."""
 
 
 @dataclass(frozen=True)
 class CameraSpec:
-    """A webcam to open as `name`. `match` is its USB id, such as `046D:08E5`, or part of its device name."""
+    """A webcam to open as `name`. `match` is its USB id, such as `046D:08E5`, or part of its name or device path."""
 
     name: str
     match: str
@@ -43,6 +48,40 @@ class CameraSpec:
         return cls(name, match)
 
 
+class WebcamInfo(Protocol):
+    """What `enumerate_cameras` says about one webcam."""
+
+    index: int
+    name: str
+    path: str | None
+    vid: int | None
+    pid: int | None
+
+
+def find_webcam(match: str, webcams: Iterable[WebcamInfo]) -> int:
+    """The index of the one webcam that `match` fits. Raises LookupError if none fits, or if more than one does, since
+    a guess could show the wrong side of the table."""
+    wanted = match.lower()
+    webcams = list(webcams)
+    found = [
+        webcam
+        for webcam in webcams
+        if wanted == f"{webcam.vid or 0:04x}:{webcam.pid or 0:04x}"
+        or wanted in webcam.name.lower()
+        or wanted in (webcam.path or "").lower()
+    ]
+    if len(found) == 1:
+        return found[0].index
+    listed = ", ".join(f"{webcam.name} at {webcam.path or 'no path'}" for webcam in found or webcams) or "none"
+    if found:
+        raise LookupError(f"{len(found)} webcams match {match}. Use part of one's path instead: {listed}")
+    raise LookupError(f"no webcam matches {match}. Connected: {listed}")
+
+
+def is_black(frame: Frame) -> bool:
+    return bool(np.all(frame <= BLACK_MAX))
+
+
 class Camera(Protocol):
     name: str
 
@@ -52,7 +91,7 @@ class Camera(Protocol):
 
     @property
     def problem(self) -> str | None:
-        """Why there are no new frames, or None while frames arrive."""
+        """Why there are no new frames to see, or None while good frames arrive."""
         ...
 
     def start(self) -> None: ...
@@ -87,20 +126,13 @@ class Webcam:
 
     def _run(self) -> None:
         while not self._quit.is_set():
-            index = self._find()
-            if index is None:
-                self._problem = f"no webcam matches {self._spec.match}"
+            try:
+                index = find_webcam(self._spec.match, enumerate_cameras(cv2.CAP_DSHOW))
+            except LookupError as error:
+                self._problem = str(error)
             else:
                 self._read_from(index)
             self._quit.wait(RETRY_S)
-
-    def _find(self) -> int | None:
-        match = self._spec.match.lower()
-        for info in enumerate_cameras(cv2.CAP_DSHOW):
-            usb_id = f"{info.vid or 0:04x}:{info.pid or 0:04x}"
-            if match == usb_id or match in info.name.lower():
-                return info.index
-        return None
 
     def _read_from(self, index: int) -> None:
         capture = cv2.VideoCapture(index, cv2.CAP_DSHOW)
@@ -112,7 +144,8 @@ class Webcam:
                 if not ok:
                     self._problem = f"webcam {self._spec.match} would not give a picture. Another program may hold it."
                     return
-                self._frame, self._problem = (frame, time.monotonic()), None
+                self._frame = (frame, time.monotonic())
+                self._problem = f"webcam {self._spec.match} sends only black. Replug it." if is_black(frame) else None
         finally:
             capture.release()
 
