@@ -41,6 +41,10 @@ class ArmApi:
 
     def __init__(self, url: str | None = None, client: httpx.Client | None = None) -> None:
         self._http = client or httpx.Client(base_url=url or os.environ.get("NEXARM_URL", DEFAULT_URL), timeout=None)
+        self.player_token: str | None = os.environ.get("NEXARM_PLAYER") or None
+        """The token from joining a game, sent with every request. `$NEXARM_PLAYER` sets it for a new process."""
+        self._read_up_to = 0
+        """The newest game message already handed to the agent, so `read_messages` gives only new ones."""
 
     def state(self) -> dict[str, Any]:
         """What the arm is doing, with each joint by name."""
@@ -112,6 +116,47 @@ class ArmApi:
         params = {"width": width} if width else None
         return self._send("GET", f"/api/scenes/{name}/{camera}.jpg", params=params).content
 
+    # Games. See "Games" in the guide.
+
+    def join_game(self, name: str, referee_code: str = "") -> dict[str, Any]:
+        """Join the running game as `name`, and keep the token for every request after."""
+        role = "referee" if referee_code else "player"
+        answer = self._post("/api/game/join", {"name": name, "role": role, "referee_code": referee_code})
+        self.player_token = answer["token"]
+        self._read_up_to = 0
+        return answer
+
+    def game_status(self) -> dict[str, Any]:
+        return self._get("/api/game")
+
+    def wait_for_turn(self, wait_s: float = 60) -> dict[str, Any]:
+        """Wait up to `wait_s` for this player's turn, and give the game's status either way."""
+        return self._get("/api/game/turn", params={"wait_s": wait_s})
+
+    def end_turn(self) -> dict[str, Any]:
+        return self._post("/api/game/turn/end", None)
+
+    def say(self, text: str, to: str | None = None) -> dict[str, Any]:
+        """Send `text` to everyone, to one player by name privately, or to your team with `to="team"`."""
+        return self._post("/api/game/say", {"text": text, "to": to})
+
+    def read_messages(self, after: int | None = None) -> list[dict[str, Any]]:
+        """The game messages that reached this player since the last call, or newer than message `after`."""
+        after = self._read_up_to if after is None else after
+        messages = self._get("/api/game/messages", params={"after": after})["messages"]
+        if messages:
+            self._read_up_to = messages[-1]["id"]
+        return messages
+
+    def vote(self, candidate: str) -> dict[str, Any]:
+        return self._post("/api/game/vote", {"candidate": candidate})
+
+    def pause_game(self, reason: str = "") -> dict[str, Any]:
+        return self._post("/api/game/pause", {"reason": reason})
+
+    def resume_game(self) -> dict[str, Any]:
+        return self._post("/api/game/resume", None)
+
     def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return self._send("GET", path, params=params).json()
 
@@ -120,7 +165,8 @@ class ArmApi:
 
     def _send(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         try:
-            response = self._http.request(method, path, **kwargs)
+            headers = {"X-Nexarm-Player": self.player_token} if self.player_token else None
+            response = self._http.request(method, path, headers=headers, **kwargs)
         except httpx.HTTPError as error:
             raise ArmError(
                 f"could not reach the arm's web server at {self._http.base_url}: {error}. "

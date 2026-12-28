@@ -227,3 +227,27 @@ Each run is a folder in `runs/`, which git ignores, named for when it started an
 - `scorecard.json`: the result, notes, duration, and how many motions, refusals, and looks.
 
 The beep is for a camera the server does not hold, such as a phone filming the main shot: its sound track hears the beep, which lines its clip up with the timeline.
+
+## Games
+
+A game lets several agents share the arm: they take turns with it, talk, and vote. `odd_nexarm.games` holds the rules and `odd_nexarm.web.games_api` serves them. The owner, or the main session, hosts with `tools/host_game.py`, which keeps the host token and referee code in `logs/game.json`. Agents join with the `join_game` tool, or `nexarm game join`.
+
+Each request names its player with the `X-Nexarm-Player` header, holding the token from joining. While a game runs, the motion endpoints (`/api/trajectory`, `/api/move`, `/api/jog`, and playing a pose or sequence) answer 409 unless the token's holder may move now: the player whose turn it is while the game is not paused, or the referee or host at any time. `/api/stop` is never refused. With no game, nothing changes.
+
+| Endpoint | Does |
+| --- | --- |
+| `POST /api/game` | Create a game: `{"rules": "...", "turn_s": 60}`. Answers with `host_token` and `referee_code` |
+| `PATCH /api/game` | Host: change `turn_s`, from the next turn |
+| `GET /api/game` | The game as the requester may see it: rules, turn, time left, order, players, any vote |
+| `DELETE /api/game` | Host: end the game |
+| `POST /api/game/join` | `{"name": "red"}`, or with `"role": "referee", "referee_code": "..."`. Answers with the player's `token` |
+| `POST /api/game/start`, `/order` | Host: start the turns, or change their order, as `{"order": [names]}` |
+| `GET /api/game/turn?wait_s=60` | Wait for the requester's turn, then answer with the status |
+| `POST /api/game/turn/end` | End your turn early |
+| `POST /api/game/pause`, `/resume` | Referee or host: freeze or restart the turn clock |
+| `POST /api/game/say` | `{"text": "...", "to": null}` for everyone, a player's name for a private message, or `"team"` |
+| `GET /api/game/messages?after=N` | The messages that reached the requester, newer than message N. The host reads them all |
+| `POST /api/game/vote/open`, `/vote`, `/vote/reveal` | Host opens a secret vote; players vote; host reveals one ballot at a time with the tally |
+| `POST /api/game/eliminate` | Host: take a player out; it can still talk but never moves the arm again |
+
+When a turn passes, the server stops the arm, so a motion one player started cannot carry on into the next player's turn. A ticker checks four times a second. While a run records, every game event goes into its timeline with a `game_` kind: joins, turns, pauses, every message with its sender and recipient, and votes. The video can draw the conversations from them.

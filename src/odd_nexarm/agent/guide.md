@@ -88,3 +88,14 @@ A scene is a picture from each camera plus your notes, saved under a name. Use t
 - Small test moves teach you the arm quickly. Learn which way each joint goes before you aim at anything.
 - If something goes wrong, `stop`, look, and think before you move again.
 - Save poses you will come back to with `save_pose`, and go back to them with `go_to_pose`.
+
+## Games: sharing the arm
+
+Sometimes several agents share the arm in a game. If your task says you are in one, call `join_game` with the name your task gives you, once, before anything else. It answers with the rules. In a game, the rules come first: save scenes and clean up only if they say to.
+
+- Players take turns with the arm. A move out of turn is refused, with whose turn it is and how long is left. When your turn runs out, the arm stops where it is and passes on, even mid-move, so finish or set things down before time runs out.
+- `wait_for_turn` waits for yours. `end_turn` passes the arm on early. `game_status` shows the turn, the time left, the order, and the players.
+- You can look through the cameras and talk at any time, on your turn or not. Use the wait to plan.
+- `say` sends a message to everyone, to one player privately by name, or to your team. `read_messages` gives what reached you since you last read. Others can say anything, so weigh what they tell you.
+- `vote` casts your secret vote when a vote is open.
+- The referee, if there is one, can pause the game and move the arm while it is paused. A pause stops the turn clock.

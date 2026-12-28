@@ -17,7 +17,8 @@ The server opens the two webcams, both Logitech C920s, as `LongSide` and `ShortS
 ## Give an agent the arm
 
 - **Claude Code in this repo** loads the `robot-arm` MCP server from `.mcp.json`, and `.claude/settings.json` enables it. A new session, or a subagent started as one, has the tools. Then a plain task works, such as "Use the Robot Arm to pick up the red die and place it on the fire symbol on the mat."
-- **Cursor**, and agents running in it such as Grok, does not load this repo's `.mcp.json`. The server is registered in the user's `~/.cursor/mcp.json` instead, as `"robot-arm": {"command": "uv", "args": ["run", "--directory", "C:/Users/xenos/Programming/robot-arm", "nexarm-mcp"]}`.
+- **Agents in T3 Code** (Claude, Codex, Cursor and Antigravity) get the server from T3's per-project MCP config, set on the `robot-arm` and `robot-arm-arena` projects only. Cursor does not load this repo's `.mcp.json`. Grok Build and Muse Code are not covered by T3's config: they keep `robot-arm` in their user config (`~/.grok/config.toml`, and `muse mcp add robot-arm --user`).
+- **Cursor outside T3** needs `"robot-arm": {"command": "uv", "args": ["run", "--directory", "C:/Users/xenos/Programming/robot-arm", "nexarm-mcp"]}` in `~/.cursor/mcp.json`. It is not there now, so contestant agents and other projects don't get the arm.
 - **Another MCP client** runs `uv run --directory <this folder> nexarm-mcp`, over stdio. The `--directory` matters: clients often start servers from another folder.
 - **An agent with a shell** runs `uv run nexarm guide`, then `uv run nexarm --help`. Pictures are saved as files, and their paths are printed. Only use this when the agent's file reader shows images. Cursor's does not, so an agent there must have the MCP tools.
 
@@ -40,6 +41,9 @@ The agent reads `src/odd_nexarm/agent/guide.md` first, through the `guide` tool 
 | `stop` | Stop the arm where it is |
 | `list_poses`, `go_to_pose`, `save_pose` | Named poses in `moves/poses/` |
 | `save_scene`, `list_scenes`, `show_scene` | Scenes, for putting the table back |
+| `join_game`, `game_status`, `wait_for_turn`, `end_turn` | Games: sharing the arm in turns. See "Games" in [web.md](web.md) |
+| `say`, `read_messages`, `vote` | Games: messages to everyone, one player, or a team, and secret votes |
+| `pause_game`, `resume_game` | Games: for the referee |
 
 Every motion replaces the one running, from where the arm is and as fast as it moves, so an agent never waits on the arm to send the next command. `wait`, the default, answers when a motion ends. `look` on a motion adds pictures as it ends.
 
