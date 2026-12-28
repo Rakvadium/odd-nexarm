@@ -194,6 +194,66 @@ def show_scene(name: str, width: int = LOOK_WIDTH) -> Content:
     return _call(show)
 
 
+# Games: several agents sharing the arm. See "Games" in the guide.
+
+
+@server.tool(structured_output=False)
+def join_game(name: str, referee_code: str = "") -> str:
+    """Join the game that is running, as `name`, and get its rules. Join once; every call after carries who you
+    are. Only a referee, who was given a referee code, passes `referee_code`."""
+    return _call(lambda: _text(arm.join_game(name, referee_code)))
+
+
+@server.tool(structured_output=False)
+def game_status() -> str:
+    """The game now: the rules, whose turn it is and how long is left, the turn order, the players, and any vote."""
+    return _call(lambda: _text(arm.game_status()))
+
+
+@server.tool(structured_output=False)
+def wait_for_turn(timeout_s: float = 60.0) -> str:
+    """Wait up to `timeout_s` seconds for your turn, then give the game's status. Check `turn` to see if it is
+    yours. While you wait you can still look and talk."""
+    return _call(lambda: _text(arm.wait_for_turn(timeout_s)))
+
+
+@server.tool(structured_output=False)
+def end_turn() -> str:
+    """End your turn now and pass the arm to the next player."""
+    return _call(lambda: _text(arm.end_turn()))
+
+
+@server.tool(structured_output=False)
+def say(text: str, to: str | None = None) -> str:
+    """Send a message. With no `to` everyone reads it. With a player's name as `to`, only that player does. With
+    `to` as "team", only your team does."""
+    return _call(lambda: _text(arm.say(text, to)))
+
+
+@server.tool(structured_output=False)
+def read_messages() -> str:
+    """The messages that reached you since you last read them: from whom, to whom, and the text."""
+    return _call(lambda: _text(arm.read_messages()))
+
+
+@server.tool(structured_output=False)
+def vote(candidate: str) -> str:
+    """Cast your secret vote in the open vote, for one of its candidates by name."""
+    return _call(lambda: _text(arm.vote(candidate)))
+
+
+@server.tool(structured_output=False)
+def pause_game(reason: str = "") -> str:
+    """Referee only: freeze the turn clock, so no player can move the arm, while you act."""
+    return _call(lambda: _text(arm.pause_game(reason)))
+
+
+@server.tool(structured_output=False)
+def resume_game() -> str:
+    """Referee only: start the turn clock again where it stopped."""
+    return _call(lambda: _text(arm.resume_game()))
+
+
 def _refuse_unknown_arguments() -> None:
     """Make every tool refuse arguments it does not take, instead of dropping them.
 

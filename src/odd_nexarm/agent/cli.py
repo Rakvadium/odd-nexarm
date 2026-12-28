@@ -15,6 +15,7 @@ them with its file reading tool.
     nexarm stop
     nexarm poses | pose NAME [--duration 1.5] | save NAME [--overwrite]
     nexarm scenes | scene NAME | save-scene NAME "notes about where things are"
+    nexarm game join NAME | status | wait | end-turn | say TEXT [--to NAME] | messages [--after N] | vote NAME
 """
 
 import argparse
@@ -86,8 +87,37 @@ def _run(arm: ArmApi, args: argparse.Namespace) -> None:
                 path = LOOK_FOLDER / f"scene-{args.name}-{camera}.jpg"
                 path.write_bytes(arm.scene_picture(args.name, camera, LOOK_WIDTH))
                 print(f"{camera}, as saved: {path}")
+        case "game":
+            _game(arm, args)
         case _:
             raise ValueError(f"unknown command {args.command}")
+
+
+def _game(arm: ArmApi, args: argparse.Namespace) -> None:
+    """The game commands. Each run of `nexarm` is a new process, so the player token goes in `$NEXARM_PLAYER`."""
+    match args.action:
+        case "join":
+            answer = arm.join_game(args.name, args.referee_code)
+            _show(answer["status"])
+            print(f"Joined as {args.name}. Set NEXARM_PLAYER={answer['token']} for every nexarm command after this.")
+        case "status":
+            _show(arm.game_status())
+        case "wait":
+            _show(arm.wait_for_turn(args.timeout))
+        case "end-turn":
+            _show(arm.end_turn())
+        case "say":
+            _show(arm.say(args.text, args.to))
+        case "messages":
+            _show(arm.read_messages(args.after))
+        case "vote":
+            _show(arm.vote(args.candidate))
+        case "pause":
+            _show(arm.pause_game(args.reason))
+        case "resume":
+            _show(arm.resume_game())
+        case _:
+            raise ValueError(f"unknown game command {args.action}")
 
 
 def _moved(arm: ArmApi, keyframes: list[dict[str, Any]], args: argparse.Namespace) -> None:
@@ -162,6 +192,25 @@ def _parser() -> argparse.ArgumentParser:
     save_scene = commands.add_parser("save-scene", help="save the cameras' pictures and notes as a scene")
     save_scene.add_argument("name")
     save_scene.add_argument("notes", help="where each object is, in mm")
+    game = commands.add_parser("game", help="play a game that shares the arm: join, wait, say, vote, and more")
+    actions = game.add_subparsers(dest="action", required=True)
+    join = actions.add_parser("join", help="join the running game as NAME and print your token")
+    join.add_argument("name")
+    join.add_argument("--referee-code", default="", help="only for the referee")
+    actions.add_parser("status", help="rules, whose turn it is, time left, players, and any vote")
+    wait_turn = actions.add_parser("wait", help="wait for your turn")
+    wait_turn.add_argument("--timeout", type=float, default=60.0)
+    actions.add_parser("end-turn", help="pass the arm to the next player now")
+    say = actions.add_parser("say", help="send a message to everyone, one player (--to NAME), or your team")
+    say.add_argument("text")
+    say.add_argument("--to", help="a player's name for a private message, or team")
+    messages = actions.add_parser("messages", help="messages that reached you, newer than --after")
+    messages.add_argument("--after", type=int, default=0, help="the id of the newest message you already read")
+    vote = actions.add_parser("vote", help="cast your secret vote")
+    vote.add_argument("candidate")
+    pause = actions.add_parser("pause", help="referee only: freeze the turn clock")
+    pause.add_argument("--reason", default="")
+    actions.add_parser("resume", help="referee only: start the turn clock again")
     return parser
 
 

@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -29,6 +29,7 @@ from odd_nexarm.runs import Recorder, RunError
 from odd_nexarm.safety import DEFAULT_LIMITS, Refused
 from odd_nexarm.scenes import Scene, SceneError, Scenes
 
+from .games_api import GameHost, game_routes
 from .session import Busy, Disconnected, Event, Session, State
 
 MAX_JOG_COUNTS = 100
@@ -208,13 +209,18 @@ def make_app(
 
     runs = recorder or Recorder(cameras=cameras, pose=pose_now)
     session.listeners.append(lambda event: runs.event(event.kind, action=event.action, message=event.message))
+    games = GameHost(on_event=lambda kind, data: runs.event(kind, **data), on_turn=session.stop)
+    turn = [Depends(games.guard)]
+    """While a game runs, only the player whose turn it is may move the arm."""
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         session.start()
         for camera in cameras:
             camera.start()
+        ticker = asyncio.create_task(games.run_ticker())
         yield
+        ticker.cancel()
         if runs.current is not None:
             runs.stop("stopped", "the server stopped")
         for camera in cameras:
@@ -222,6 +228,7 @@ def make_app(
         session.close()
 
     app = FastAPI(title="odd-nexarm", lifespan=lifespan)
+    app.include_router(game_routes(games))
 
     @app.middleware("http")
     async def revalidate(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
@@ -283,13 +290,13 @@ def make_app(
         session.hold()
         return {"action": "hold"}
 
-    @app.post("/api/move")
+    @app.post("/api/move", dependencies=turn)
     def move(request: MoveRequest) -> dict[str, object]:
         targets = request.targets
         session.move((targets[0], targets[1], targets[2], targets[3], targets[4], targets[5]), request.duration_s)
         return {"action": "move"}
 
-    @app.post("/api/jog")
+    @app.post("/api/jog", dependencies=turn)
     def jog(request: JogRequest) -> dict[str, object]:
         session.jog(request.servo, request.delta_counts, request.duration_s)
         return {"action": f"jog servo {request.servo}"}
@@ -307,12 +314,12 @@ def make_app(
         """The counts saved as pose `name`, servo 1 first, null for a servo it leaves alone."""
         return {"name": name, "counts": list(session.library.pose(name))}
 
-    @app.post("/api/poses/{name}/play")
+    @app.post("/api/poses/{name}/play", dependencies=turn)
     def play_pose(name: str, request: PlayRequest) -> dict[str, object]:
         session.play_pose(name, request.duration_s)
         return {"action": f"pose {name}"}
 
-    @app.post("/api/sequences/{name}/play")
+    @app.post("/api/sequences/{name}/play", dependencies=turn)
     def play_sequence(name: str) -> dict[str, object]:
         session.play_sequence(name)
         return {"action": f"sequence {name}"}
@@ -323,7 +330,7 @@ def make_app(
             raise HTTPException(409, f"pose {name} exists. Send overwrite: true to replace it.")
         return {"name": name, "counts": list(session.record_pose(name))}
 
-    @app.post("/api/trajectory")
+    @app.post("/api/trajectory", dependencies=turn)
     def trajectory(request: TrajectoryRequest) -> dict[str, object]:
         """Play keyframes from now, replacing any running trajectory. See docs/web.md."""
         try:
